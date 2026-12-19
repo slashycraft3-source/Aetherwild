@@ -1,0 +1,172 @@
+"""Generate Project Earth base models with Blender (bpy, headless) -> glTF (.glb).
+Run:  python3 blender/make_models.py assets/models
+All geometry and materials are authored here (CC0 / original). Materials are flat
+PBR values (base colour, roughness) - no image textures yet."""
+import bpy, bmesh, math, random, sys, os
+from mathutils import Vector, noise
+
+OUT = sys.argv[1] if len(sys.argv) > 1 else "assets/models"
+os.makedirs(OUT, exist_ok=True)
+
+def reset():
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+
+def mat(name, rgb, rough=0.9, metal=0.0):
+    m = bpy.data.materials.new(name); m.use_nodes = True
+    b = m.node_tree.nodes["Principled BSDF"]
+    b.inputs["Base Color"].default_value = (*rgb, 1)
+    b.inputs["Roughness"].default_value = rough
+    b.inputs["Metallic"].default_value = metal
+    return m
+
+def finish(obj, material):
+    obj.data.materials.clear(); obj.data.materials.append(material)
+    for p in obj.data.polygons: p.use_smooth = True
+
+def join(objs, name):
+    bpy.ops.object.select_all(action='DESELECT')
+    for o in objs: o.select_set(True)
+    bpy.context.view_layer.objects.active = objs[0]
+    bpy.ops.object.join()
+    o = bpy.context.active_object; o.name = name
+    return o
+
+def cyl(r1, r2, h, z, seg=10, loc=(0,0)):
+    bpy.ops.mesh.primitive_cone_add(radius1=r1, radius2=r2, depth=h, vertices=seg, location=(loc[0], loc[1], z + h/2))
+    return bpy.context.active_object
+
+def blob(center, r, seed, sub=2, squash=1.0):
+    bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=sub, radius=r, location=center)
+    o = bpy.context.active_object
+    for v in o.data.vertices:
+        n = noise.noise(v.co * 1.7 + Vector((seed, seed, seed)))
+        v.co *= 1 + 0.28 * n
+        v.co.z *= squash
+    return o
+
+def ground(objs):
+    """Bake transforms, then shift so the model's base-centre is at the origin (feet on y=0 in Godot)."""
+    bpy.ops.object.select_all(action='DESELECT')
+    for o in objs: o.select_set(True)
+    bpy.context.view_layer.objects.active = objs[0]
+    bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+    pts = [o.matrix_world @ Vector(c) for o in objs for c in o.bound_box]
+    mn = Vector((min(p.x for p in pts), min(p.y for p in pts), min(p.z for p in pts)))
+    mx = Vector((max(p.x for p in pts), max(p.y for p in pts), max(p.z for p in pts)))
+    off = Vector(((mn.x+mx.x)/2, (mn.y+mx.y)/2, mn.z))
+    for o in objs:
+        for v in o.data.vertices: v.co -= off
+    return mx - mn
+
+def export(name, objs):
+    dims = ground(objs)
+    print(f"bbox {name}: {dims.x:.2f} x {dims.y:.2f} x {dims.z:.2f} m (x,y,height)")
+    bpy.ops.object.select_all(action='DESELECT')
+    for o in objs: o.select_set(True)
+    path = os.path.join(OUT, name + ".glb")
+    bpy.ops.export_scene.gltf(filepath=path, export_format='GLB', use_selection=True, export_apply=True, export_yup=True)
+    tris = sum(len(o.data.polygons) for o in objs)  # approximate (quads counted as 1)
+    print(f"exported {path} polys={tris}")
+
+def tree_oak():
+    reset(); random.seed(4)
+    bark = mat("Bark", (0.22, 0.14, 0.09), 0.95); leaf = mat("Leaf", (0.12, 0.30, 0.08), 0.7)
+    trunk = cyl(0.35, 0.18, 4.5, 0, 12); finish(trunk, bark)
+    parts = [trunk]
+    for i in range(3):
+        a = i * 2.1; br = cyl(0.12, 0.05, 2.2, 0, 8)
+        br.location = (0.3*math.cos(a), 0.3*math.sin(a), 3.2); br.rotation_euler = (0.9*math.sin(a), -0.9*math.cos(a), 0)
+        finish(br, bark); parts.append(br)
+    t = join(parts, "OakTrunk")
+    crowns = []
+    for i, c in enumerate([(0,0,6.3),(1.7,0.6,5.6),(-1.5,-0.9,5.8),(0.3,-1.8,5.4),(-0.4,1.6,6.0)]):
+        b = blob(c, 1.9 - 0.15*i, i*3.7, 2, 0.8); finish(b, leaf); crowns.append(b)
+    foliage = join(crowns, "OakLeaves")
+    export("tree_oak", [t, foliage])
+
+def tree_pine():
+    reset()
+    bark = mat("Bark", (0.2, 0.12, 0.08), 0.95); needle = mat("Needles", (0.05, 0.22, 0.09), 0.8)
+    trunk = cyl(0.3, 0.12, 9, 0, 10); finish(trunk, bark)
+    cones = []
+    for i in range(7):
+        r = 2.2 - i*0.28; z = 1.8 + i*1.0
+        c = cyl(r, 0.05, 2.0, z, 12); finish(c, needle); cones.append(c)
+    foliage = join(cones, "PineNeedles")
+    export("tree_pine", [trunk, foliage])
+
+def rock(name, seed, size):
+    reset()
+    bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=3, radius=size)
+    o = bpy.context.active_object
+    for v in o.data.vertices:
+        n1 = noise.noise(v.co * 0.9 + Vector((seed,0,0)))
+        n2 = noise.noise(v.co * 3.1 + Vector((0,seed,0)))
+        v.co *= 1 + 0.35*n1 + 0.08*n2
+        v.co.z *= 0.65
+    o.location.z = size*0.2
+    bpy.ops.object.transform_apply(location=True)
+    finish(o, mat("Rock", (0.38, 0.37, 0.35), 0.92))
+    for p in o.data.polygons: p.use_smooth = False  # faceted look
+    export(name, [o])
+
+def cottage():
+    reset()
+    wall = mat("Plaster", (0.78, 0.72, 0.6), 0.9); roof = mat("Thatch", (0.45, 0.33, 0.14), 1.0)
+    wood = mat("Wood", (0.25, 0.16, 0.09), 0.85); stone = mat("Stone", (0.45, 0.44, 0.42), 0.95)
+    bpy.ops.mesh.primitive_cube_add(size=1, location=(0,0,1.25)); w = bpy.context.active_object; w.scale = (5, 4, 2.5)
+    bpy.ops.object.transform_apply(scale=True); finish(w, wall)
+    bpy.ops.mesh.primitive_cube_add(size=1, location=(0,0,0.1)); f = bpy.context.active_object; f.scale = (5.4, 4.4, 0.3)
+    bpy.ops.object.transform_apply(scale=True); finish(f, stone)
+    # gable roof from a prism mesh
+    bm = bmesh.new()
+    pts = [(-3,-2.5,2.5),(3,-2.5,2.5),(3,2.5,2.5),(-3,2.5,2.5),(-3,0,4.2),(3,0,4.2)]
+    vs = [bm.verts.new(p) for p in pts]
+    for face in [(0,1,5,4),(2,3,4,5),(0,4,3),(1,2,5),(0,3,2,1)]:
+        bm.faces.new([vs[i] for i in face])
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    me = bpy.data.meshes.new("RoofMesh"); bm.to_mesh(me); bm.free()
+    r = bpy.data.objects.new("Roof", me); bpy.context.collection.objects.link(r); finish(r, roof)
+    bpy.ops.mesh.primitive_cube_add(size=1, location=(0,-2.02,0.95)); d = bpy.context.active_object; d.scale = (0.9, 0.1, 1.7)
+    bpy.ops.object.transform_apply(scale=True); finish(d, wood)
+    bpy.ops.mesh.primitive_cube_add(size=1, location=(1.4,2.0,3.9)); ch = bpy.context.active_object; ch.scale = (0.5,0.5,1.4)
+    bpy.ops.object.transform_apply(scale=True); finish(ch, stone)
+    export("cottage", [w, f, r, d, ch])
+
+def limb(p1, p2, r1, r2, m, seg=10):
+    """Cone whose base is at p1 and tip at p2 (world coords)."""
+    p1, p2 = Vector(p1), Vector(p2); d = p2 - p1
+    bpy.ops.mesh.primitive_cone_add(radius1=r1, radius2=r2, depth=d.length, vertices=seg, location=(p1+p2)/2)
+    o = bpy.context.active_object
+    o.rotation_euler = d.to_track_quat('Z', 'Y').to_euler()
+    bpy.ops.object.transform_apply(location=False, rotation=True, scale=False)
+    finish(o, m); return o
+
+def deer():
+    reset()
+    fur = mat("Fur", (0.45, 0.30, 0.17), 0.95); belly = mat("Belly", (0.82, 0.74, 0.62), 0.95)
+    dark = mat("Hoof", (0.08, 0.06, 0.05), 0.8)
+    parts = []
+    def ell(loc, sc, m, rot=(0,0,0)):
+        bpy.ops.mesh.primitive_uv_sphere_add(segments=16, ring_count=10, location=loc); o = bpy.context.active_object
+        o.scale = sc; o.rotation_euler = rot; bpy.ops.object.transform_apply(scale=True, rotation=True); finish(o, m); parts.append(o); return o
+    ell((0,0,1.05), (0.95,0.36,0.40), fur)                 # torso
+    ell((0.05,0,0.93), (0.85,0.3,0.28), belly)             # lighter underside
+    parts.append(limb((0.75,0,1.12), (1.45,0,1.80), 0.20, 0.11, fur))   # neck: shoulder -> skull
+    ell((1.58,0,1.86), (0.27,0.14,0.14), fur, (0,-0.35,0)) # head
+    ell((1.80,0,1.78), (0.08,0.07,0.07), dark)             # nose
+    for sy in (1,-1):
+        parts.append(limb((1.46,sy*0.07,1.97), (1.40,sy*0.14,2.20), 0.04, 0.02, fur, 6))      # ears
+        for lx in (0.60, -0.62):
+            hip = (lx, sy*0.17, 0.95)
+            knee = (lx + (0.05 if lx > 0 else -0.05), sy*0.17, 0.50)
+            parts.append(limb(hip, knee, 0.10, 0.06, fur))                                     # upper leg
+            parts.append(limb(knee, (lx, sy*0.17, 0.06), 0.055, 0.035, fur))                   # lower leg
+            parts.append(limb((lx, sy*0.17, 0.07), (lx, sy*0.17, 0.0), 0.04, 0.045, dark, 8))  # hoof
+    ell((-0.97,0,1.18), (0.10,0.07,0.14), belly, (0,0.5,0))  # tail
+    d = join(parts, "Deer")
+    export("deer", [d])
+
+for fn in (tree_oak, tree_pine, cottage, deer):
+    fn()
+rock("rock_a", 1.3, 1.0); rock("rock_b", 7.1, 1.6)

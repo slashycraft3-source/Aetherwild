@@ -1,0 +1,7 @@
+.godot/
+build/
+*.apk
+assets/models/*.glb
+assets/models/*.import
+*.keystore
+__pycache__/
