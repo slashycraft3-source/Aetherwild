@@ -2,6 +2,6 @@
 build/
 *.apk
 assets/models/*.glb
-assets/models/*.import
+*.import
 *.keystore
 __pycache__/

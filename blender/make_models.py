@@ -70,7 +70,7 @@ def export(name, objs):
 
 def tree_oak():
     reset(); random.seed(4)
-    bark = mat("Bark", (0.22, 0.14, 0.09), 0.95); leaf = mat("Leaf", (0.12, 0.30, 0.08), 0.7)
+    bark = mat("Bark", (0.50, 0.31, 0.16), 0.95); leaf = mat("Leaf", (0.12, 0.30, 0.08), 0.7)
     trunk = cyl(0.35, 0.18, 4.5, 0, 12); finish(trunk, bark)
     parts = [trunk]
     for i in range(3):
@@ -86,7 +86,7 @@ def tree_oak():
 
 def tree_pine():
     reset()
-    bark = mat("Bark", (0.2, 0.12, 0.08), 0.95); needle = mat("Needles", (0.05, 0.22, 0.09), 0.8)
+    bark = mat("Bark", (0.48, 0.30, 0.15), 0.95); needle = mat("Needles", (0.05, 0.22, 0.09), 0.8)
     trunk = cyl(0.3, 0.12, 9, 0, 10); finish(trunk, bark)
     cones = []
     for i in range(7):

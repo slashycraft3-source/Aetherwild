@@ -2,33 +2,34 @@
 
 Godot 4.4.1 (GDScript, Mobile/Vulkan renderer). See `docs/DECISION_REPORT.md` for why.
 
-## Status: Milestone 1 logic verified headless; Milestone 1 is NOT complete (no APK, no on-device test)
+## Status: Milestone 2 (visual realism) in progress, partially verified
 
-Verified in this workspace (Godot 4.4.1 headless, dummy renderer, no GPU):
-- `tests/m1_test.gd` — 10/10 pass: seed determinism, plausible height range with land+water, zero height mismatch at chunk seams, Godot front-face winding, collision attached, player settles on terrain (is_on_floor, within 0.3 m), 81 chunks streamed.
-- `tests/assets_test.gd` — all 6 .glb models import; sizes in metres, base at y=0.
-- Blender (`bpy` 5.3.1, headless): `python3 blender/make_models.py assets/models` regenerates the models; `blender/preview.py` renders a CPU Cycles contact sheet.
+**Verified**
+- Your phone: the Milestone 1 APK built in CI and launched (user screenshot). Black side bars were a stretch-aspect bug, fixed here with `window/stretch/aspect="expand"` (not yet re-verified on the phone).
+- Headless tests (`tests/m1_test.gd`, `tests/assets_test.gd`): terrain determinism, seam match, winding, skirts, async chunk streaming (81 near + 360 far chunks), vegetation instances, player rests on terrain, all 6 models import.
+- Real renders: `tests/shot.gd` renders frames with Godot's Mobile renderer on software Vulkan (llvmpipe) under Xvfb. See `docs/m2_low_vista.png`. This proves shaders compile and the scene draws; it says nothing about phone performance.
 
-NOT verified: anything visual in Godot (no GPU: no screenshot, no frame time), touch controls on a real screen, the GitHub Actions pipeline (never run), the APK, memory/performance.
-
-| Item | State |
+**Implemented in Milestone 2**
+| Feature | Notes |
 |---|---|
-| Engine decision + environment audit | Done (`docs/DECISION_REPORT.md`) |
-| Chunked terrain, streaming, collision | Tested headless |
-| First-person controller | Floor contact tested; look/jump/crouch/touch untested |
-| Touch controls | Written, untested |
-| Sky, day/night, fog | Runs without errors; appearance unseen |
-| Models (oak, pine, cottage, deer, 2 rocks) | Generated + imported; flat colours, low-poly, not photoreal; models are not yet placed in the world |
-| GitHub Actions APK pipeline | Written, never run |
+| Terrain v2 | Domain-warped layered noise, ridged mountains, moisture + forest fields |
+| Terrain material | Shader: grass / dry grass / mud / sand / rock strata / snow by slope, height, moisture; procedural tiling noise + normal detail; anti-tiling by multi-scale sampling |
+| Far terrain | Coarse chunks out to 6-20 chunks (by preset) with skirts to hide LOD cracks |
+| Threaded streaming | Chunk mesh, collision, vegetation built on worker threads; player frozen until ground exists |
+| Vegetation | Instanced oaks, pines, rocks (from Blender models), wind-swaying foliage shader, grass tufts, collision cylinders near player |
+| Sky | Sky shader: gradient, sun disc, scrolling clouds, stars; continuous day/night |
+| Water v1 | Depth-coloured, animated normals, shoreline foam, sky reflection |
+| Quality | Low / Medium / High / Ultra presets (view range, vegetation radii, grass density, shadows). On Android a "quality" button (top right) cycles them |
 
-## Known issues / not done
-- Models are not yet scattered in the world; deer has no rig/animation/antlers.
-- Water is a flat plane, not the flow simulation (Milestone 3).
-- Terrain uses vertex colours, no PBR textures (Milestone 2). Models use flat PBR values, no texture maps.
-- No LOD, no background chunk thread (chunk build can hitch), no save state.
-- Touch button layout uses fixed pixel positions.
-- Android SDK/NDK versions in the workflow were chosen from memory and may need adjusting on the first run.
-- Test runs print leaked-RID warnings at exit (headless dummy renderer + quit); harmless here but not investigated.
+## NOT verified / known issues
+- No frame-time, memory or thermal measurements on a phone. Preset numbers are guesses. Medium may be too heavy for some devices; use the quality button to drop to Low.
+- Trees have no LOD or impostors; pop-in at the tree radius edge.
+- Grass is sparse instanced tufts (cost limit), not a dense meadow. The terrain shader supplies the ground-grass look.
+- Water is a flat plane: no refraction, no vertex waves, no flow/runoff, no rain ripples (Milestone 3). Shader is untested on Android's actual GPU driver.
+- Terrain texture is procedural noise, not scanned PBR sets; steep rock slopes show UV stretching.
+- Colour pipeline: HDR/exposure adaptation, SSR, volumetric clouds/fog and 4K/HDR output are not implemented.
+- Sound, settings/pause menu, head-bob toggle UI, and save state are not implemented.
+- Deer/humans/NPCs/AI dialogue not started.
 
 ## Build the APK (cloud)
 1. Create a GitHub repo and push this folder to `main`.

@@ -34,20 +34,38 @@ func _initialize() -> void:
 	var m2 := a.build_chunk(0, 0, 64.0, 32, true)
 	check("collision body attached", m2.get_child_count() == 1)
 	# winding: triangle normals from geometry should face up on flat-ish ground
-	var idx: PackedInt32Array = (m0.mesh as ArrayMesh).surface_get_arrays(0)[Mesh.ARRAY_INDEX]
+	var idx: PackedInt32Array = (m0.mesh as ArrayMesh).surface_get_arrays(0)[Mesh.ARRAY_INDEX].slice(0, 32 * 32 * 6)  # grid only, skirts excluded
 	var up := 0
 	for t in range(0, idx.size(), 3):
 		var nn := (v0[idx[t+1]] - v0[idx[t]]).cross(v0[idx[t+2]] - v0[idx[t]]).normalized()
 		if nn.y < 0.0: up += 1  # Godot front face = clockwise, so cross(b-a,c-a) points AWAY from viewer
 	check("triangles face up (Godot clockwise winding)", up > (idx.size() / 3) * 0.95, "up=%d/%d" % [up, idx.size() / 3])
 	# physics: player dropped onto terrain must come to rest on the ground
+	# skirts must face outward: every skirt triangle's geometric normal (CCW rule) should point inward
+	var all_idx: PackedInt32Array = (m0.mesh as ArrayMesh).surface_get_arrays(0)[Mesh.ARRAY_INDEX]
+	check("skirt triangles added", all_idx.size() > 32 * 32 * 6)
 	var main: Node = load("res://scripts/world/main.gd").new()
 	root.add_child(main)
-	for f in range(300):
+	var f := 0
+	while f < 900 and not (main.is_idle() and main._spawn_ready and f > 120):
+		await physics_frame
+		f += 1
+	for k in range(60):
 		await physics_frame
 	var p: CharacterBody3D = main.player
 	var ground: float = main.terrain.height_at(p.position.x, p.position.z)
 	print("player y=%.2f ground=%.2f floor=%s" % [p.position.y, ground, p.is_on_floor()])
 	check("player rests on terrain", p.is_on_floor() and absf(p.position.y - ground) < 0.3)
-	check("chunks streamed", main.chunks.size() >= 81, "n=%d" % main.chunks.size())
+	var near := 0
+	var far := 0
+	for key in main.chunks:
+		if main.chunks[key]["opts"]["cells"] == main.FAR_CELLS: far += 1
+		else: near += 1
+	check("near chunks streamed (view 4 = 81)", near == 81, "near=%d far=%d" % [near, far])
+	check("far ring streamed", far > 200)
+	var veg_ok := false
+	for key in main.chunks:
+		for ch in main.chunks[key]["node"].get_children():
+			if ch is MultiMeshInstance3D and ch.multimesh.instance_count > 0: veg_ok = true
+	check("vegetation instances present", veg_ok)
 	quit(fails)

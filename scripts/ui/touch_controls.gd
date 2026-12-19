@@ -3,6 +3,7 @@ extends Control
 ## small buttons (jump / run / crouch) at the bottom right. Each finger is tracked by index.
 
 var player: CharacterBody3D
+var main: Node
 
 const STICK_RADIUS := 110.0
 var _stick_id := -1
@@ -17,6 +18,10 @@ func _ready() -> void:
 	if not DisplayServer.is_touchscreen_available():
 		visible = false
 		set_process_input(false)
+		return
+	_layout_buttons()
+	get_viewport().size_changed.connect(func(): _layout_buttons(); queue_redraw())
+	queue_redraw()
 
 func _layout_buttons() -> void:
 	var s := get_viewport_rect().size
@@ -24,6 +29,7 @@ func _layout_buttons() -> void:
 		"jump": {"rect": Rect2(s.x - 190, s.y - 200, 130, 130), "id": -1},
 		"run": {"rect": Rect2(s.x - 330, s.y - 130, 100, 100), "id": -1},
 		"crouch": {"rect": Rect2(s.x - 330, s.y - 250, 100, 100), "id": -1},
+		"quality": {"rect": Rect2(s.x - 150, 30, 110, 70), "id": -1},
 	}
 
 func _input(event: InputEvent) -> void:
@@ -68,6 +74,7 @@ func _apply_button(name: String, down: bool) -> void:
 		"jump": if down: player.touch_jump = true
 		"run": player.touch_run = down
 		"crouch": player.touch_crouch = down
+		"quality": if down and main != null: main.cycle_quality()
 
 func _draw() -> void:
 	if _stick_id != -1:
