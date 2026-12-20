@@ -5,3 +5,4 @@ assets/models/*.glb
 *.import
 *.keystore
 __pycache__/
+assets/models/*_dummy.png
