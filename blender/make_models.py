@@ -187,16 +187,16 @@ def card(bm, uvl, base, up, right, w, h):
 def rot_about(v, axis, ang):
     return Matrix.Rotation(ang, 3, axis) @ v
 
-def tree_oak():
+def tree_oak(lod=False):
     reset(); rnd = random.Random(7)
     bark = uv_mat("Bark", (0.5, 0.31, 0.16), 0.95); leaf = uv_mat("Leaf", (0.12, 0.35, 0.08), 0.7)
     bm = bmesh.new(); uvl = bm.loops.layers.uv.new("UVMap")
     anchors = []   # (position, direction)
     # trunk with root flare, slight lean/wobble
-    n = 11; H = 3.4; ph = rnd.uniform(0, 6)
+    n = 6 if lod else 11; H = 3.4; ph = rnd.uniform(0, 6)
     pts = [Vector((math.sin(i * 0.7 + ph) * 0.12 * (i / n), math.cos(i * 0.5 + ph) * 0.1 * (i / n), H * i / n)) for i in range(n + 1)]
     rad = [0.30 * (1 + 0.9 * math.exp(-pts[i].z * 2.4)) * (1 - 0.30 * pts[i].z / H) for i in range(n + 1)]
-    tube(bm, uvl, pts, rad, sides=9, uv_len=3.0)
+    tube(bm, uvl, pts, rad, sides=6 if lod else 9, uv_len=3.0)
     top = pts[-1]
     def grow(p0, d, length, r0, depth, taper=0.38):
         d = d.normalized(); seg = 5 if depth < 2 else 4
@@ -205,9 +205,9 @@ def tree_oak():
             dd = (dd + Vector((rnd.uniform(-.2, .2), rnd.uniform(-.2, .2), 0.10 + 0.05 * depth))).normalized()
             cur = cur + dd * (length / seg); path.append(cur)
         radii = [r0 * (1 - (1 - taper) * i / seg) for i in range(seg + 1)]
-        tube(bm, uvl, path, radii, sides=6 if depth < 2 else 5, uv_len=2.5)
+        tube(bm, uvl, path, radii, sides=(4 if lod else (6 if depth < 2 else 5)), uv_len=2.5)
         if depth < 2:
-            for _ in range(rnd.choice([2, 3])):
+            for _ in range(rnd.choice([1, 2] if lod else [2, 3])):
                 t = rnd.uniform(0.45, 0.9); idx = max(1, int(t * seg)); q = path[idx]
                 az = rnd.uniform(0, 2 * math.pi)
                 nd = (dd * 0.8 + Vector((math.cos(az), math.sin(az), 0.25))).normalized()
@@ -217,7 +217,7 @@ def tree_oak():
             if depth == 2 or rnd.random() < 0.6:
                 anchors.append((path[len(path) // 2], (dd + Vector((rnd.uniform(-.5, .5), rnd.uniform(-.5, .5), .3))).normalized()))
     # main limbs
-    nl = 6
+    nl = 4 if lod else 6
     for i in range(nl):
         az = i * 2 * math.pi / nl + rnd.uniform(-0.3, 0.3)
         el = rnd.uniform(0.45, 0.95)
@@ -225,7 +225,7 @@ def tree_oak():
         grow(start, Vector((math.cos(az) * math.cos(el), math.sin(az) * math.cos(el), math.sin(el))), rnd.uniform(2.6, 3.4), 0.13, 1)
     grow(top, Vector((0.05, 0.0, 1.0)), 3.0, 0.14, 1)   # leader
     # extra fill anchors inside crown ellipsoid so the silhouette is full
-    for _ in range(34):
+    for _ in range(10 if lod else 34):
         while True:
             q = Vector((rnd.uniform(-1, 1), rnd.uniform(-1, 1), rnd.uniform(-1, 1)))
             if q.length < 1: break
@@ -236,45 +236,45 @@ def tree_oak():
     for pos, d in anchors:
         d = d.normalized(); up = (d * 0.7 + Vector((0, 0, 0.5))).normalized()
         perp = up.cross(Vector((rnd.uniform(-1, 1), rnd.uniform(-1, 1), rnd.uniform(-.3, .3)))).normalized()
-        size = rnd.uniform(1.9, 2.6)
+        size = rnd.uniform(1.9, 2.6) * (1.5 if lod else 1.0)
         base = pos - up * 0.25
         card(bm2, uvl2, base, up, perp, size, size)
         card(bm2, uvl2, base, up, rot_about(perp, up, math.pi / 2 + rnd.uniform(-.3, .3)), size, size)
     foliage = new_obj("OakLeaves", bm2, leaf)
     for o in (trunk, foliage):               # overall size ~8 m wide / ~7.7 m tall
         o.scale = (0.78, 0.78, 0.78)
-    export("tree_oak", [trunk, foliage])
+    export("tree_oak_lod" if lod else "tree_oak", [trunk, foliage])
 
-def tree_pine():
+def tree_pine(lod=False):
     reset(); rnd = random.Random(3)
     bark = uv_mat("Bark", (0.48, 0.30, 0.15), 0.95); needle = uv_mat("Needles", (0.08, 0.25, 0.1), 0.8)
     bm = bmesh.new(); uvl = bm.loops.layers.uv.new("UVMap")
-    H = 10.6; n = 16
+    H = 10.6; n = 8 if lod else 16
     pts = [Vector((math.sin(i * 0.4) * 0.05, math.cos(i * 0.3) * 0.05, H * i / n)) for i in range(n + 1)]
     rad = [0.30 * (1 + 0.7 * math.exp(-pts[i].z * 2.0)) * (1 - 0.92 * pts[i].z / H) + 0.015 for i in range(n + 1)]
-    tube(bm, uvl, pts, rad, sides=8, uv_len=3.0)
+    tube(bm, uvl, pts, rad, sides=5 if lod else 8, uv_len=3.0)
     trunk = new_obj("PineTrunk", bm, bark)
     bm2 = bmesh.new(); uvl2 = bm2.loops.layers.uv.new("UVMap")
     z = 1.6; k = 0
     while z < H - 0.6:
         t = (z - 1.6) / (H - 2.2)
         reach = 2.6 * (1 - t) ** 0.85 + 0.45
-        count = 6 if t < 0.6 else 5
+        count = (4 if t < 0.6 else 3) if lod else (6 if t < 0.6 else 5)
         a0 = rnd.uniform(0, 2 * math.pi)
         for i in range(count):
             az = a0 + i * 2 * math.pi / count + rnd.uniform(-0.25, 0.25)
             droop = rnd.uniform(0.28, 0.5) * (1 - 0.4 * t)
             stem = Vector((math.cos(az) * math.cos(droop), math.sin(az) * math.cos(droop), -math.sin(droop))).normalized()
             horiz = Vector((-math.sin(az), math.cos(az), 0))
-            w = reach * 0.95
+            w = reach * (1.25 if lod else 0.95)
             for ang in (math.pi / 4, -math.pi / 4):          # X cross-section so cards read from any angle
                 right = rot_about(horiz, stem, ang)
                 card(bm2, uvl2, Vector((0, 0, z)) + stem * 0.15, stem, right, w, reach)
-        z += 0.52 - 0.12 * t; k += 1
+        z += (0.52 - 0.12 * t) * (1.9 if lod else 1.0); k += 1
     for ang in (0, math.pi / 2):                            # crown tip
         card(bm2, uvl2, Vector((0, 0, H - 1.5)), Vector((0, 0, 1)), Vector((math.cos(ang), math.sin(ang), 0)), 0.9, 1.7)
     foliage = new_obj("PineNeedles", bm2, needle)
-    export("tree_pine", [trunk, foliage])
+    export("tree_pine_lod" if lod else "tree_pine", [trunk, foliage])
 
 def rock(name, seed, size, flat=0.62, decimate=0.28):
     reset()
@@ -298,4 +298,5 @@ def rock(name, seed, size, flat=0.62, decimate=0.28):
 
 for fn in (tree_oak, tree_pine, cottage, deer):
     fn()
+tree_oak(True); tree_pine(True)
 rock("rock_a", 1.3, 1.0); rock("rock_b", 7.1, 1.6)

@@ -1,8 +1,12 @@
 shader_type spatial;
 render_mode specular_schlick_ggx, depth_draw_opaque;
-// Stage-1 water surface (Milestone 2). Real flow/runoff simulation is Milestone 3.
-// Implemented: animated normals, depth-dependent colour, Fresnel via sky reflection, shoreline foam.
-// Not implemented: refraction of the scene, waves with vertex displacement, rain ripples.
+#include "res://shaders/ripples.gdshaderinc"
+// Sea / lake surface (High + Ultra presets): animated normals, depth colour, Fresnel via sky reflection,
+// shoreline foam, screen-space refraction, wind-driven wave strength, rain ripples.
+// Reads depth + screen textures (extra full-screen copies) - Low/Medium use water_simple.gdshader instead.
+// Not implemented: vertex displacement waves, caustics.
+global uniform vec2 g_wind;
+global uniform float g_rain;
 
 uniform sampler2D normal_a : repeat_enable, filter_linear_mipmap;
 uniform sampler2D normal_b : repeat_enable, filter_linear_mipmap;
@@ -10,7 +14,6 @@ uniform sampler2D depth_tex : hint_depth_texture, repeat_disable, filter_nearest
 uniform sampler2D screen_tex : hint_screen_texture, repeat_disable, filter_linear_mipmap;
 uniform vec3 shallow_color : source_color = vec3(0.09, 0.42, 0.44);
 uniform vec3 deep_color : source_color = vec3(0.02, 0.10, 0.17);
-uniform vec2 wind_dir = vec2(1.0, 0.35);
 uniform float wave_speed = 0.035;
 uniform float foam_width = 0.9;
 
@@ -22,10 +25,14 @@ void vertex() {
 
 void fragment() {
 	vec2 uv = w_pos.xz;
-	vec2 t = TIME * wind_dir * wave_speed;
+	float ws = length(g_wind);
+	vec2 wd = ws > 0.01 ? g_wind / ws : vec2(1.0, 0.3);
+	vec2 t = TIME * wd * wave_speed * (0.6 + ws * 0.15);
 	vec3 n1 = texture(normal_a, uv * 0.045 + t).xyz;
 	vec3 n2 = texture(normal_b, uv * 0.13 - t * 1.4 + vec2(0.37)).xyz;
-	vec3 nm = normalize(vec3((n1.xy - 0.5) * 2.0 + (n2.xy - 0.5) * 1.2, 1.0));
+	vec2 nxy = ((n1.xy - 0.5) * 2.0 + (n2.xy - 0.5) * 1.2) * (0.55 + ws * 0.09);
+	nxy += rain_ripples(uv, TIME, g_rain) * g_rain * 0.45;
+	vec3 nm = normalize(vec3(nxy, 1.0));
 	NORMAL_MAP = vec3(nm.xy * 0.5 + 0.5, nm.z * 0.5 + 0.5);
 	NORMAL_MAP_DEPTH = 0.9;
 

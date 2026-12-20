@@ -170,6 +170,10 @@ func _scatter(data: Dictionary, origin: Vector2, size: float, opts: Dictionary) 
 	var cz: int = data["cz"]
 	var oak := PackedFloat32Array()
 	var pine := PackedFloat32Array()
+	var oak_lod := PackedFloat32Array()      # same trees, low-poly meshes (used for outer chunks)
+	var pine_lod := PackedFloat32Array()
+	var tree_lod: bool = opts.get("tree_lod", false)
+	var tree_density: float = opts.get("tree_density", 1.0)
 	var rock_a := PackedFloat32Array()
 	var rock_b := PackedFloat32Array()
 	var grass := PackedFloat32Array()
@@ -189,7 +193,7 @@ func _scatter(data: Dictionary, origin: Vector2, size: float, opts: Dictionary) 
 				var wz := origin.y + lz
 				var f := forest_at(wx, wz)
 				var dens := smoothstep(-0.05, 0.35, f) * 0.92 + 0.012   # sparse lone trees outside forests
-				if roll > dens:
+				if roll > dens * tree_density:
 					continue
 				var h := height_at(wx, wz)
 				if h < WATER_LEVEL + 1.3 or h > 64.0:
@@ -200,10 +204,10 @@ func _scatter(data: Dictionary, origin: Vector2, size: float, opts: Dictionary) 
 				var pine_p := clampf(0.15 + (h - 22.0) / 30.0 + (0.5 - m) * 0.8, 0.0, 1.0)
 				var pos := Vector3(lx, h - 0.1, lz)
 				if kind < pine_p:
-					_push(pine, pos, yaw, sc)
+					_push(pine_lod if tree_lod else pine, pos, yaw, sc)
 					colliders.append_array([lx, h, lz, 0.38 * sc, 10.0 * sc])
 				else:
-					_push(oak, pos, yaw, sc)
+					_push(oak_lod if tree_lod else oak, pos, yaw, sc)
 					colliders.append_array([lx, h, lz, 0.42 * sc, 4.5 * sc])
 	if opts.get("rocks", false):
 		var rng2 := _rng_for(cx, cz, 23)
@@ -256,6 +260,8 @@ func _scatter(data: Dictionary, origin: Vector2, size: float, opts: Dictionary) 
 				_push(grass, Vector3(lx, h - 0.03, lz), yaw, sc)
 	data["oak"] = oak
 	data["pine"] = pine
+	data["oak_lod"] = oak_lod
+	data["pine_lod"] = pine_lod
 	data["rock_a"] = rock_a
 	data["rock_b"] = rock_b
 	data["grass"] = grass

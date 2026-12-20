@@ -8,7 +8,7 @@ func _aabb(n: Node, acc := AABB(), first := [true]) -> AABB:
 	return acc
 func _initialize() -> void:
 	var bad := 0
-	for n in ["tree_oak","tree_pine","cottage","deer","rock_a","rock_b"]:
+	for n in ["tree_oak","tree_pine","tree_oak_lod","tree_pine_lod","cottage","deer","rock_a","rock_b"]:
 		var ps = load("res://assets/models/%s.glb" % n)
 		if ps == null: print("FAIL load ", n); bad += 1; continue
 		var inst: Node3D = ps.instantiate()

@@ -9,6 +9,7 @@ uniform vec3 ground_color : source_color = vec3(0.30, 0.32, 0.30);
 uniform float cloud_cover : hint_range(0.0, 1.0) = 0.5;
 uniform float cloud_dark : hint_range(0.0, 1.0) = 0.0;
 uniform float night : hint_range(0.0, 1.0) = 0.0;
+uniform float cloud_detail = 1.0;   // 0 = skip the second noise octave (Low preset)
 uniform vec2 cloud_wind = vec2(0.012, 0.004);
 
 float hash21(vec2 p) {
@@ -36,8 +37,10 @@ void sky() {
 		if (dir.y > 0.01) {
 			vec2 uv = dir.xz / (dir.y + 0.12) * 0.55 + cloud_wind * TIME;
 			float c1 = texture(cloud_noise, uv).r;
-			float c2 = texture(cloud_noise, uv * 2.7 + vec2(0.31, 0.77)).r;
-			float c = c1 * 0.7 + c2 * 0.3;
+			float c = c1;
+			if (cloud_detail > 0.5) {
+				c = c1 * 0.7 + texture(cloud_noise, uv * 2.7 + vec2(0.31, 0.77)).r * 0.3;
+			}
 			float cov = smoothstep(1.0 - cloud_cover, 1.0 - cloud_cover + 0.22, c);
 			float lit = pow(sd, 3.0) * 0.8;
 			vec3 bright = mix(vec3(1.0), sun_col * 0.9 + vec3(0.25), 0.35) * (0.75 + 0.6 * lit);

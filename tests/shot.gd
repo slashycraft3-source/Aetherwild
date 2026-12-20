@@ -7,6 +7,9 @@ func _initialize() -> void:
 	var q := int(args[1])
 	var main: Node = load("res://scripts/world/main.gd").new()
 	main.quality_level = q          # read by main._ready()
+	var wx := OS.get_environment("WX")   # optional: clear|partly|overcast|rain|storm
+	if wx != "": main.start_weather = wx
+	var warm := float(OS.get_environment("WARM")) if OS.get_environment("WARM") != "" else 0.0
 	root.add_child(main)
 	await process_frame            # lets _ready() run
 	var views := []
@@ -29,6 +32,7 @@ func _initialize() -> void:
 			main._integrate_results()
 			OS.delay_msec(2)
 			frames += 1
+		if warm > 0.0: main.warm_sim(warm)   # simulated seconds of rain/runoff before the picture
 		main._update_sky_and_sun()
 		for k in range(10):
 			await process_frame

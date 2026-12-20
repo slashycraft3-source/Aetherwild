@@ -2,44 +2,47 @@
 
 Godot 4.4.1 (GDScript, Mobile/Vulkan renderer). See `docs/DECISION_REPORT.md` for why.
 
-## Status: Milestone 2 (visual realism) in progress, partially verified
+## Status: Milestone 3 (weather + water + lag fixes) implemented; phone performance NOT yet measured
 
-**Verified**
-- Your phone: the Milestone 1 APK built in CI and launched (user screenshot). Black side bars were a stretch-aspect bug, fixed here with `window/stretch/aspect="expand"` (not yet re-verified on the phone).
-- Headless tests (`tests/m1_test.gd`, `tests/assets_test.gd`): terrain determinism, seam match, winding, skirts, async chunk streaming (81 near + 360 far chunks), vegetation instances, player rests on terrain, all 6 models import.
-- Real renders: `tests/shot.gd` renders frames with Godot's Mobile renderer on software Vulkan (llvmpipe) under Xvfb. See `docs/m2_low_vista.png`. This proves shaders compile and the scene draws; it says nothing about phone performance.
+**Verified by automated tests (headless, desktop CPU)** - run with `godot --headless -s tests/<name>.gd`
+- `m1_test` (13 checks): terrain determinism, seams, winding, skirts, streaming (81 near chunks), vegetation, player on ground.
+- `assets_test`: all 8 models import (incl. the two low-poly tree LODs).
+- `water_test` (12 checks): mass conserved exactly in a closed basin; potential energy never increases (no uphill flow); water on a slope moves downhill; with rain/springs/infiltration/evaporation/open edges the ledger balances to 5e-9 m3 against ~3900 m3 of inflow; no negative or NaN depth under violent rain; water collects in depressions; re-centring accounts for dropped water. One step of a 64x64 grid costs 4.6 ms on a desktop CPU (GDScript), so a phone cost is unmeasured.
+- `weather_test`: all five states visited in a simulated day, variables bounded, no jumps, thunder produced, deterministic, surfaces dry in sun.
+- `audio_test`: synthesised clips are finite, loop seams smooth, deterministic. **Nobody has listened to them**; this is numeric only.
+- Software-GPU renders (llvmpipe) of rain / overcast and Low preset: shaders compile and draw (`docs/m3_rain.png`). Says nothing about phone speed.
 
-**Realism pass (user feedback: "more realism")**
-- Trees rebuilt in Blender as real branching structures (root flare, tapered limbs, recursive branches) with textured, alpha-cut leaf / needle cards, soft "crown" normals so cards shade like a rounded volume, leaf-shaped shadows, wind sway + flutter.
-- Procedural, licence-free textures (`tools/make_textures.py`): bark, rock (albedo + normal), oak leaf card, pine needle card, grass clump. Rocks are displaced + decimated meshes with triplanar texturing.
-- Grass: crossed-quad clump cards with a blade texture (replaces the 4-blade geometry), dry/green patches.
-- Colour grading (contrast/saturation) + glow; water now refracts the scene behind it; sand/grass tones corrected after review of renders.
-- **Streaming bug fixed**: worker threads called RenderingServer functions that block until the main thread draws a frame (every chunk build stalled for frames). Workers now return plain arrays; the main thread builds the mesh/collision. Full 441-chunk load went from many seconds of frame-gated work to ~3 s independent of frame rate.
-- Evidence: `docs/m2_realism_pass.png` (software-GPU renders, 960x540). Not phone captures.
+**Lag fixes (cause analysis from code + desktop profiling; effect on your phone is unmeasured)**
+- Textures were imported uncompressed with no mipmaps: now VRAM-compressed with mipmaps (`project.godot` importer defaults).
+- Sky material was re-written every frame, forcing environment re-filtering: now every 1.5 s, smaller radiance map.
+- Chunk streaming re-sorted ~441 chunks every frame: now cached offsets, runs only on chunk change or when work is outstanding. Chunk integration is time-budgeted (3 ms).
+- Render resolution scale per preset (Low 0.6, Medium 0.72, High 0.85, Ultra 1.0). Bilinear upscale - FSR1 is Forward+ only and the Mobile renderer cannot use it (found by running it), so it is a bit blurrier than FSR.
+- Glow/adjustments only on High+, cheap water (no depth/screen copies) on Low/Medium, smaller shadow atlas / fewer cascades / distance per preset, fewer trees on Low/Medium, 60 fps cap on touch devices.
+- Low-poly tree meshes (oak 1610 -> 620 tris, pine 684 -> 228) beyond 2 chunks; terrain fine-detail texture reads only within 3 chunks.
+- **Automatic governor**: once a second it samples fps; 3 low samples (<42 fps) lower the render scale by 0.08 (floor 0.5), then drop a preset; a long stretch at >56 fps gives resolution back. Presets are never raised automatically.
+- HUD (top-left) shows fps, preset, scale, weather. **Info button / F3** adds frame ms, draw calls, triangles, memory, chunk and water-sim stats. Please send me a screenshot of that from your phone.
 
-**Implemented in Milestone 2**
+**Milestone 3 - weather and water**
 | Feature | Notes |
 |---|---|
-| Terrain v2 | Domain-warped layered noise, ridged mountains, moisture + forest fields |
-| Terrain material | Shader: grass / dry grass / mud / sand / rock strata / snow by slope, height, moisture; procedural tiling noise + normal detail; anti-tiling by multi-scale sampling |
-| Far terrain | Coarse chunks out to 6-20 chunks (by preset) with skirts to hide LOD cracks |
-| Threaded streaming | Chunk mesh, collision, vegetation built on worker threads; player frozen until ground exists |
-| Vegetation | Instanced oaks, pines, rocks (from Blender models), wind-swaying foliage shader, grass tufts, collision cylinders near player |
-| Sky | Sky shader: gradient, sun disc, scrolling clouds, stars; continuous day/night |
-| Water v1 | Depth-coloured, animated normals, shoreline foam, sky reflection |
-| Quality | Low / Medium / High / Ultra presets (view range, vegetation radii, grass density, shadows). On Android a "quality" button (top right) cycles them |
+| Weather | Markov chain over clear / partly / overcast / rain / storm with smoothly moving variables (cloud, rain, storm, wind, gust, wetness, temperature); one shared state drives everything below. Button "weather" / F2 steps to the next state |
+| Sky, sun, fog | Cloud cover, grey/dark sky, sun dimming, fog density follow the weather; lightning flashes the sky/ambient; thunder arrives after a distance delay (sound ~340 m/s) |
+| Rain | GPU particle streaks that follow the player, density scales with intensity and preset |
+| Wind | Global wind vector bends trees and grass (lean + flutter), roughens water |
+| Wet world | Surfaces darken and gloss with wetness; foliage darkens |
+| Water simulation | Shallow-water face-flux model on a 120-290 m window around the player (by preset), on a worker thread, real time (2 x 0.25 s steps every 0.5 s). Rain, springs, soil infiltration, evaporation, sea absorbs. Feeds the terrain shader: puddles, moving runoff, soil moisture, rain ripples |
+| Audio | Procedurally synthesised rain, wind, thunder, birds, running water (F5 mutes) |
 
 ## NOT verified / known issues
-- No frame-time, memory or thermal measurements on a phone. Preset numbers are guesses. Medium may be too heavy for some devices; use the quality button to drop to Low.
-- Trees have no LOD or impostors; pop-in at the tree radius edge. New tree meshes are ~3-5x heavier than the old blobs (still unprofiled on the phone; use the quality button).
-- Leaf cards thin out with distance (mipmapped alpha cutouts); no alpha-to-coverage or impostors yet.
-- Not photoreal: textures are procedural, vegetation is stylised-realistic, no global illumination / SSAO / SSR on the Mobile renderer.
-- Grass is sparse instanced tufts (cost limit), not a dense meadow. The terrain shader supplies the ground-grass look.
-- Water is a flat plane: no refraction, no vertex waves, no flow/runoff, no rain ripples (Milestone 3). Shader is untested on Android's actual GPU driver.
-- Terrain texture is procedural noise, not scanned PBR sets; steep rock slopes show UV stretching.
-- Colour pipeline: HDR/exposure adaptation, SSR, volumetric clouds/fog and 4K/HDR output are not implemented.
-- Sound, settings/pause menu, head-bob toggle UI, and save state are not implemented.
-- Deer/humans/NPCs/AI dialogue not started.
+- **No frame-time, memory or thermal measurements on a phone.** Preset numbers are guesses; the governor is untested on a device.
+- Water simulation is a game-scale approximation: accelerated hydrology rates (not real mm/h), local window only (water leaving it is lost), springs placed procedurally, no erosion or sediment, a sim cell is 3 m so small streams are not resolved. The window re-computes terrain on re-centring (about n*n height samples) on the worker thread; cost on a phone is unmeasured.
+- Puddles are drawn in the terrain shader (not a separate water mesh): no refraction or foam on them, only on the sea/lakes (High+).
+- Rain streaks do not collide with terrain or roofs and there are no splash particles; rain falls through overhangs. Rocks and bark do not get wet (they use the standard material, which cannot read the weather globals).
+- Audio is simple filtered-noise synthesis and non-spatial; not auditioned by a person. Thunder has no direction.
+- Trees: LOD swap pops; no impostors. Grass is sparse tufts. Textures are procedural, not scanned PBR; steep rock slopes stretch.
+- Not photoreal: no GI / SSAO / SSR on the Mobile renderer, no volumetric clouds, no HDR output.
+- Terrain shadows are not restricted to near chunks (shadow distance bounds them).
+- Settings/pause menu and save state are not implemented. Animals (a deer model exists, no behaviour), human NPCs and AI dialogue are not started (Milestones 4-5).
 
 ## Build the APK (cloud)
 1. Create a GitHub repo and push this folder to `main`.

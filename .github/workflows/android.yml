@@ -62,6 +62,9 @@ jobs:
           godot --headless --import || true
           godot --headless -s tests/m1_test.gd
           godot --headless -s tests/assets_test.gd
+          godot --headless -s tests/water_test.gd
+          godot --headless -s tests/weather_test.gd
+          godot --headless -s tests/audio_test.gd
 
       - name: Import and export
         run: |

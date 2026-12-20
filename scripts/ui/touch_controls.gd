@@ -30,6 +30,8 @@ func _layout_buttons() -> void:
 		"run": {"rect": Rect2(s.x - 330, s.y - 130, 100, 100), "id": -1},
 		"crouch": {"rect": Rect2(s.x - 330, s.y - 250, 100, 100), "id": -1},
 		"quality": {"rect": Rect2(s.x - 150, 30, 110, 70), "id": -1},
+		"weather": {"rect": Rect2(s.x - 150, 110, 110, 70), "id": -1},
+		"info": {"rect": Rect2(s.x - 150, 190, 110, 70), "id": -1},
 	}
 
 func _input(event: InputEvent) -> void:
@@ -75,6 +77,8 @@ func _apply_button(name: String, down: bool) -> void:
 		"run": player.touch_run = down
 		"crouch": player.touch_crouch = down
 		"quality": if down and main != null: main.cycle_quality()
+		"weather": if down and main != null: main.next_weather()
+		"info": if down and main != null: main.toggle_debug()
 
 func _draw() -> void:
 	if _stick_id != -1:

@@ -5,6 +5,8 @@ extends RefCounted
 
 var oak: Mesh
 var pine: Mesh
+var oak_lod: Mesh      # ~40% of the triangles, used beyond the near ring
+var pine_lod: Mesh
 var rock_a: Mesh
 var rock_b: Mesh
 var tuft: Mesh
@@ -54,6 +56,8 @@ func _init() -> void:
 	needle_mat.set_shader_parameter("translucency", 0.25)
 	oak = _merge_glb("res://assets/models/tree_oak.glb")
 	pine = _merge_glb("res://assets/models/tree_pine.glb")
+	oak_lod = _merge_glb("res://assets/models/tree_oak_lod.glb")
+	pine_lod = _merge_glb("res://assets/models/tree_pine_lod.glb")
 	rock_a = _merge_glb("res://assets/models/rock_a.glb")
 	rock_b = _merge_glb("res://assets/models/rock_b.glb")
 	grass_material = ShaderMaterial.new()
