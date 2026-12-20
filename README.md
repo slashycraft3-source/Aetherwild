@@ -9,6 +9,14 @@ Godot 4.4.1 (GDScript, Mobile/Vulkan renderer). See `docs/DECISION_REPORT.md` fo
 - Headless tests (`tests/m1_test.gd`, `tests/assets_test.gd`): terrain determinism, seam match, winding, skirts, async chunk streaming (81 near + 360 far chunks), vegetation instances, player rests on terrain, all 6 models import.
 - Real renders: `tests/shot.gd` renders frames with Godot's Mobile renderer on software Vulkan (llvmpipe) under Xvfb. See `docs/m2_low_vista.png`. This proves shaders compile and the scene draws; it says nothing about phone performance.
 
+**Realism pass (user feedback: "more realism")**
+- Trees rebuilt in Blender as real branching structures (root flare, tapered limbs, recursive branches) with textured, alpha-cut leaf / needle cards, soft "crown" normals so cards shade like a rounded volume, leaf-shaped shadows, wind sway + flutter.
+- Procedural, licence-free textures (`tools/make_textures.py`): bark, rock (albedo + normal), oak leaf card, pine needle card, grass clump. Rocks are displaced + decimated meshes with triplanar texturing.
+- Grass: crossed-quad clump cards with a blade texture (replaces the 4-blade geometry), dry/green patches.
+- Colour grading (contrast/saturation) + glow; water now refracts the scene behind it; sand/grass tones corrected after review of renders.
+- **Streaming bug fixed**: worker threads called RenderingServer functions that block until the main thread draws a frame (every chunk build stalled for frames). Workers now return plain arrays; the main thread builds the mesh/collision. Full 441-chunk load went from many seconds of frame-gated work to ~3 s independent of frame rate.
+- Evidence: `docs/m2_realism_pass.png` (software-GPU renders, 960x540). Not phone captures.
+
 **Implemented in Milestone 2**
 | Feature | Notes |
 |---|---|
@@ -23,7 +31,9 @@ Godot 4.4.1 (GDScript, Mobile/Vulkan renderer). See `docs/DECISION_REPORT.md` fo
 
 ## NOT verified / known issues
 - No frame-time, memory or thermal measurements on a phone. Preset numbers are guesses. Medium may be too heavy for some devices; use the quality button to drop to Low.
-- Trees have no LOD or impostors; pop-in at the tree radius edge.
+- Trees have no LOD or impostors; pop-in at the tree radius edge. New tree meshes are ~3-5x heavier than the old blobs (still unprofiled on the phone; use the quality button).
+- Leaf cards thin out with distance (mipmapped alpha cutouts); no alpha-to-coverage or impostors yet.
+- Not photoreal: textures are procedural, vegetation is stylised-realistic, no global illumination / SSAO / SSR on the Mobile renderer.
 - Grass is sparse instanced tufts (cost limit), not a dense meadow. The terrain shader supplies the ground-grass look.
 - Water is a flat plane: no refraction, no vertex waves, no flow/runoff, no rain ripples (Milestone 3). Shader is untested on Android's actual GPU driver.
 - Terrain texture is procedural noise, not scanned PBR sets; steep rock slopes show UV stretching.

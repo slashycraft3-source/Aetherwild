@@ -1,7 +1,7 @@
 class_name Vegetation
 extends RefCounted
-## Builds the shared meshes used for instancing: trees/rocks (merged from the Blender .glb files)
-## and a grass tuft built in code. Must be created on the main thread.
+## Shared meshes + materials for instancing. Trees/rocks come from the Blender .glb files; their materials are
+## replaced here BY NAME (Bark / Leaf / Needles / Rock) with textured Godot materials. Main thread only.
 
 var oak: Mesh
 var pine: Mesh
@@ -10,16 +10,56 @@ var rock_b: Mesh
 var tuft: Mesh
 var foliage_shader: Shader
 var grass_material: ShaderMaterial
+var bark_mat: StandardMaterial3D
+var rock_mat: StandardMaterial3D
+var leaf_mat: ShaderMaterial
+var needle_mat: ShaderMaterial
+
+func _tex(path: String) -> Texture2D:
+	var t = load(path)
+	if t == null:
+		push_warning("Vegetation: missing texture " + path + " (run tools/make_textures.py)")
+	return t
 
 func _init() -> void:
 	foliage_shader = load("res://shaders/foliage.gdshader")
-	oak = _merge_glb("res://assets/models/tree_oak.glb", 7.9)
-	pine = _merge_glb("res://assets/models/tree_pine.glb", 9.8)
-	rock_a = _merge_glb("res://assets/models/rock_a.glb", 1.2)
-	rock_b = _merge_glb("res://assets/models/rock_b.glb", 2.5)
-	tuft = _make_tuft()
+	bark_mat = StandardMaterial3D.new()
+	bark_mat.albedo_texture = _tex("res://assets/textures/bark_albedo.png")
+	bark_mat.normal_enabled = true
+	bark_mat.normal_texture = _tex("res://assets/textures/bark_normal.png")
+	bark_mat.normal_scale = 1.2
+	bark_mat.roughness = 0.95
+	bark_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	rock_mat = StandardMaterial3D.new()
+	rock_mat.albedo_texture = _tex("res://assets/textures/rock_albedo.png")
+	rock_mat.normal_enabled = true
+	rock_mat.normal_texture = _tex("res://assets/textures/rock_normal.png")
+	rock_mat.normal_scale = 1.4
+	rock_mat.roughness = 0.9
+	rock_mat.uv1_triplanar = true
+	rock_mat.uv1_scale = Vector3(0.35, 0.35, 0.35)
+	rock_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	leaf_mat = ShaderMaterial.new()
+	leaf_mat.shader = foliage_shader
+	leaf_mat.set_shader_parameter("card_tex", _tex("res://assets/textures/leaf_oak.png"))
+	leaf_mat.set_shader_parameter("crown_center", Vector3(0, 5.0, 0))
+	leaf_mat.set_shader_parameter("tree_height", 7.5)
+	needle_mat = ShaderMaterial.new()
+	needle_mat.shader = foliage_shader
+	needle_mat.set_shader_parameter("card_tex", _tex("res://assets/textures/needles_pine.png"))
+	needle_mat.set_shader_parameter("vertical_follow", 1.0)
+	needle_mat.set_shader_parameter("up_bias", 0.9)
+	needle_mat.set_shader_parameter("tree_height", 11.6)
+	needle_mat.set_shader_parameter("wind_strength", 0.10)
+	needle_mat.set_shader_parameter("translucency", 0.25)
+	oak = _merge_glb("res://assets/models/tree_oak.glb")
+	pine = _merge_glb("res://assets/models/tree_pine.glb")
+	rock_a = _merge_glb("res://assets/models/rock_a.glb")
+	rock_b = _merge_glb("res://assets/models/rock_b.glb")
 	grass_material = ShaderMaterial.new()
 	grass_material.shader = load("res://shaders/grass.gdshader")
+	grass_material.set_shader_parameter("card_tex", _tex("res://assets/textures/grass_clump.png"))
+	tuft = _make_tuft()
 	tuft.surface_set_material(0, grass_material)
 
 func _collect(n: Node, out: Array) -> void:
@@ -28,7 +68,18 @@ func _collect(n: Node, out: Array) -> void:
 	for c in n.get_children():
 		_collect(c, out)
 
-func _merge_glb(path: String, height: float) -> Mesh:
+func _material_for(name: String, original: Material) -> Material:
+	if name.begins_with("Bark"):
+		return bark_mat
+	if name.begins_with("Leaf"):
+		return leaf_mat
+	if name.begins_with("Needle"):
+		return needle_mat
+	if name.begins_with("Rock"):
+		return rock_mat
+	return original
+
+func _merge_glb(path: String) -> Mesh:
 	var ps = load(path)
 	if ps == null:
 		push_warning("Vegetation: missing model %s (run blender/make_models.py)" % path)
@@ -41,50 +92,39 @@ func _merge_glb(path: String, height: float) -> Mesh:
 		var m: Mesh = mi.mesh
 		for s in range(m.get_surface_count()):
 			var arrays := m.surface_get_arrays(s)
-			out.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 			var mat := m.surface_get_material(s)
-			var surf := out.get_surface_count() - 1
-			if mat is BaseMaterial3D and (mat.resource_name.begins_with("Leaf") or mat.resource_name.begins_with("Needle")):
-				var sm := ShaderMaterial.new()
-				sm.shader = foliage_shader
-				sm.set_shader_parameter("albedo", (mat as BaseMaterial3D).albedo_color)
-				sm.set_shader_parameter("tree_height", height)
-				out.surface_set_material(surf, sm)
-			elif mat != null:
-				out.surface_set_material(surf, mat)
+			var mname: String = mat.resource_name if mat != null else ""
+			if mname.begins_with("Bark") and arrays[Mesh.ARRAY_TEX_UV] != null:
+				arrays = _with_tangents(arrays)      # glTF import has no tangents without a normal map; bark needs them
+			out.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+			out.surface_set_material(out.get_surface_count() - 1, _material_for(mname, mat))
 	root.free()
 	return out
 
+func _with_tangents(arrays: Array) -> Array:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	st.create_from_arrays(arrays, Mesh.PRIMITIVE_TRIANGLES)
+	st.generate_tangents()
+	return st.commit_to_arrays()
+
 func _make_tuft() -> ArrayMesh:
-	# 4 tapered blades (3 segments each), slightly different lean/heading. UV.y = 0 root .. 1 tip.
-	var rng := RandomNumberGenerator.new()
-	rng.seed = 424242
+	# 3 crossed quads (0/60/120 degrees). UV.y = 0 at the TOP of the card, 1 at the root (image convention).
 	var verts := PackedVector3Array()
 	var norms := PackedVector3Array()
 	var uvs := PackedVector2Array()
 	var idx := PackedInt32Array()
-	for b in range(4):
-		var yaw := b * TAU / 4.0 + rng.randf() * 0.5
-		var lean := rng.randf_range(0.1, 0.35)
-		var hgt := rng.randf_range(0.28, 0.5)
-		var wid := rng.randf_range(0.022, 0.032)
-		var dir := Vector3(cos(yaw), 0.0, sin(yaw))
-		var side := Vector3(-dir.z, 0.0, dir.x)
-		var off := dir * rng.randf_range(0.0, 0.08) + side * rng.randf_range(-0.06, 0.06)
-		var base_i := verts.size()
-		for s in range(4):
-			var t := s / 3.0
-			var w := wid * (1.0 - t * 0.85)
-			var center := off + dir * (lean * t * t * hgt) + Vector3(0.0, hgt * t, 0.0)
-			verts.append(center - side * w)
-			verts.append(center + side * w)
+	var w := 1.0
+	var h := 0.75
+	for q in range(3):
+		var a := q * PI / 3.0
+		var dir := Vector3(cos(a), 0.0, sin(a)) * (w * 0.5)
+		var base := verts.size()
+		verts.append_array([-dir, dir, dir + Vector3(0, h, 0), -dir + Vector3(0, h, 0)])
+		for i in range(4):
 			norms.append(Vector3.UP)
-			norms.append(Vector3.UP)
-			uvs.append(Vector2(0.0, t))
-			uvs.append(Vector2(1.0, t))
-		for s in range(3):
-			var a := base_i + s * 2
-			idx.append_array([a, a + 1, a + 2, a + 1, a + 3, a + 2])
+		uvs.append_array([Vector2(0, 1), Vector2(1, 1), Vector2(1, 0), Vector2(0, 0)])
+		idx.append_array([base, base + 2, base + 1, base, base + 3, base + 2])
 	var arrays := []
 	arrays.resize(Mesh.ARRAY_MAX)
 	arrays[Mesh.ARRAY_VERTEX] = verts

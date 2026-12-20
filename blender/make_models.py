@@ -68,47 +68,8 @@ def export(name, objs):
     tris = sum(len(o.data.polygons) for o in objs)  # approximate (quads counted as 1)
     print(f"exported {path} polys={tris}")
 
-def tree_oak():
-    reset(); random.seed(4)
-    bark = mat("Bark", (0.50, 0.31, 0.16), 0.95); leaf = mat("Leaf", (0.12, 0.30, 0.08), 0.7)
-    trunk = cyl(0.35, 0.18, 4.5, 0, 12); finish(trunk, bark)
-    parts = [trunk]
-    for i in range(3):
-        a = i * 2.1; br = cyl(0.12, 0.05, 2.2, 0, 8)
-        br.location = (0.3*math.cos(a), 0.3*math.sin(a), 3.2); br.rotation_euler = (0.9*math.sin(a), -0.9*math.cos(a), 0)
-        finish(br, bark); parts.append(br)
-    t = join(parts, "OakTrunk")
-    crowns = []
-    for i, c in enumerate([(0,0,6.3),(1.7,0.6,5.6),(-1.5,-0.9,5.8),(0.3,-1.8,5.4),(-0.4,1.6,6.0)]):
-        b = blob(c, 1.9 - 0.15*i, i*3.7, 2, 0.8); finish(b, leaf); crowns.append(b)
-    foliage = join(crowns, "OakLeaves")
-    export("tree_oak", [t, foliage])
 
-def tree_pine():
-    reset()
-    bark = mat("Bark", (0.48, 0.30, 0.15), 0.95); needle = mat("Needles", (0.05, 0.22, 0.09), 0.8)
-    trunk = cyl(0.3, 0.12, 9, 0, 10); finish(trunk, bark)
-    cones = []
-    for i in range(7):
-        r = 2.2 - i*0.28; z = 1.8 + i*1.0
-        c = cyl(r, 0.05, 2.0, z, 12); finish(c, needle); cones.append(c)
-    foliage = join(cones, "PineNeedles")
-    export("tree_pine", [trunk, foliage])
 
-def rock(name, seed, size):
-    reset()
-    bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=3, radius=size)
-    o = bpy.context.active_object
-    for v in o.data.vertices:
-        n1 = noise.noise(v.co * 0.9 + Vector((seed,0,0)))
-        n2 = noise.noise(v.co * 3.1 + Vector((0,seed,0)))
-        v.co *= 1 + 0.35*n1 + 0.08*n2
-        v.co.z *= 0.65
-    o.location.z = size*0.2
-    bpy.ops.object.transform_apply(location=True)
-    finish(o, mat("Rock", (0.38, 0.37, 0.35), 0.92))
-    for p in o.data.polygons: p.use_smooth = False  # faceted look
-    export(name, [o])
 
 def cottage():
     reset()
@@ -166,6 +127,174 @@ def deer():
     ell((-0.97,0,1.18), (0.10,0.07,0.14), belly, (0,0.5,0))  # tail
     d = join(parts, "Deer")
     export("deer", [d])
+
+
+# ======================================================================================
+# v2 vegetation: branching trees with leaf/needle CARDS (textured + alpha-cut in Godot), displaced rocks.
+# Textures are assigned in Godot by material NAME (Bark / Leaf / Needles / Rock); Blender only supplies
+# geometry + UVs. A tiny dummy image texture is attached so the glTF exporter writes UVs.
+# ======================================================================================
+import mathutils
+from mathutils import Matrix
+
+_dummy_img = None
+def uv_mat(name, rgb, rough=0.9):
+    global _dummy_img
+    m = bpy.data.materials.new(name); m.use_nodes = True
+    nt = m.node_tree; b = nt.nodes["Principled BSDF"]
+    b.inputs["Base Color"].default_value = (*rgb, 1); b.inputs["Roughness"].default_value = rough
+    img = bpy.data.images.get("dummy") or bpy.data.images.new("dummy", 4, 4)
+    t = nt.nodes.new("ShaderNodeTexImage"); t.image = img
+    nt.links.new(t.outputs["Color"], b.inputs["Base Color"])
+    return m
+
+def new_obj(name, bm, material):
+    bm.normal_update()
+    me = bpy.data.meshes.new(name); bm.to_mesh(me); bm.free()
+    o = bpy.data.objects.new(name, me); bpy.context.collection.objects.link(o)
+    o.data.materials.append(material)
+    for p in o.data.polygons: p.use_smooth = True
+    return o
+
+def tube(bm, uvl, pts, radii, sides=7, uv_len=3.0, uv_turns=2.0):
+    """Swept tube along pts (list of Vector) with per-point radii. UV: u around (x uv_turns), v along length."""
+    rings = []; vs = []; acc = 0.0
+    for i, p in enumerate(pts):
+        t = (pts[min(i + 1, len(pts) - 1)] - pts[max(i - 1, 0)]).normalized()
+        ref = Vector((0, 0, 1)) if abs(t.z) < 0.95 else Vector((1, 0, 0))
+        u = t.cross(ref).normalized(); w = t.cross(u).normalized()
+        ring = [bm.verts.new(p + (u * math.cos(2 * math.pi * k / sides) + w * math.sin(2 * math.pi * k / sides)) * radii[i]) for k in range(sides)]
+        rings.append(ring)
+        if i > 0: acc += (pts[i] - pts[i - 1]).length
+        vs.append(acc / uv_len)
+    for i in range(len(pts) - 1):
+        for k in range(sides):
+            k2 = (k + 1) % sides
+            f = bm.faces.new([rings[i][k], rings[i][k2], rings[i + 1][k2], rings[i + 1][k]])
+            u0, u1 = k / sides * uv_turns, (k + 1) / sides * uv_turns
+            for loop, uv in zip(f.loops, [(u0, vs[i]), (u1, vs[i]), (u1, vs[i + 1]), (u0, vs[i + 1])]):
+                loop[uvl].uv = uv
+    return rings
+
+def card(bm, uvl, base, up, right, w, h):
+    """Quad whose bottom-centre is `base`; texture twig base at UV (0.5, 0)."""
+    a = base - right * (w / 2); b = base + right * (w / 2)
+    vs = [bm.verts.new(v) for v in (a, b, b + up * h, a + up * h)]
+    f = bm.faces.new(vs)
+    for loop, uv in zip(f.loops, [(0, 0), (1, 0), (1, 1), (0, 1)]):
+        loop[uvl].uv = uv
+
+def rot_about(v, axis, ang):
+    return Matrix.Rotation(ang, 3, axis) @ v
+
+def tree_oak():
+    reset(); rnd = random.Random(7)
+    bark = uv_mat("Bark", (0.5, 0.31, 0.16), 0.95); leaf = uv_mat("Leaf", (0.12, 0.35, 0.08), 0.7)
+    bm = bmesh.new(); uvl = bm.loops.layers.uv.new("UVMap")
+    anchors = []   # (position, direction)
+    # trunk with root flare, slight lean/wobble
+    n = 11; H = 3.4; ph = rnd.uniform(0, 6)
+    pts = [Vector((math.sin(i * 0.7 + ph) * 0.12 * (i / n), math.cos(i * 0.5 + ph) * 0.1 * (i / n), H * i / n)) for i in range(n + 1)]
+    rad = [0.30 * (1 + 0.9 * math.exp(-pts[i].z * 2.4)) * (1 - 0.30 * pts[i].z / H) for i in range(n + 1)]
+    tube(bm, uvl, pts, rad, sides=9, uv_len=3.0)
+    top = pts[-1]
+    def grow(p0, d, length, r0, depth, taper=0.38):
+        d = d.normalized(); seg = 5 if depth < 2 else 4
+        path = [p0]; cur = p0; dd = d
+        for i in range(seg):
+            dd = (dd + Vector((rnd.uniform(-.2, .2), rnd.uniform(-.2, .2), 0.10 + 0.05 * depth))).normalized()
+            cur = cur + dd * (length / seg); path.append(cur)
+        radii = [r0 * (1 - (1 - taper) * i / seg) for i in range(seg + 1)]
+        tube(bm, uvl, path, radii, sides=6 if depth < 2 else 5, uv_len=2.5)
+        if depth < 2:
+            for _ in range(rnd.choice([2, 3])):
+                t = rnd.uniform(0.45, 0.9); idx = max(1, int(t * seg)); q = path[idx]
+                az = rnd.uniform(0, 2 * math.pi)
+                nd = (dd * 0.8 + Vector((math.cos(az), math.sin(az), 0.25))).normalized()
+                grow(q, nd, length * rnd.uniform(0.5, 0.7), r0 * 0.5, depth + 1)
+        if depth >= 1:
+            anchors.append((cur, dd))
+            if depth == 2 or rnd.random() < 0.6:
+                anchors.append((path[len(path) // 2], (dd + Vector((rnd.uniform(-.5, .5), rnd.uniform(-.5, .5), .3))).normalized()))
+    # main limbs
+    nl = 6
+    for i in range(nl):
+        az = i * 2 * math.pi / nl + rnd.uniform(-0.3, 0.3)
+        el = rnd.uniform(0.45, 0.95)
+        start = pts[int(n * rnd.uniform(0.72, 0.98))]
+        grow(start, Vector((math.cos(az) * math.cos(el), math.sin(az) * math.cos(el), math.sin(el))), rnd.uniform(2.6, 3.4), 0.13, 1)
+    grow(top, Vector((0.05, 0.0, 1.0)), 3.0, 0.14, 1)   # leader
+    # extra fill anchors inside crown ellipsoid so the silhouette is full
+    for _ in range(34):
+        while True:
+            q = Vector((rnd.uniform(-1, 1), rnd.uniform(-1, 1), rnd.uniform(-1, 1)))
+            if q.length < 1: break
+        pos = Vector((q.x * 3.2, q.y * 3.2, 5.3 + q.z * 2.3)); anchors.append((pos, (q + Vector((0, 0, .3))).normalized()))
+    trunk = new_obj("OakTrunk", bm, bark)
+    # leaf cards: two crossed quads per anchor
+    bm2 = bmesh.new(); uvl2 = bm2.loops.layers.uv.new("UVMap")
+    for pos, d in anchors:
+        d = d.normalized(); up = (d * 0.7 + Vector((0, 0, 0.5))).normalized()
+        perp = up.cross(Vector((rnd.uniform(-1, 1), rnd.uniform(-1, 1), rnd.uniform(-.3, .3)))).normalized()
+        size = rnd.uniform(1.9, 2.6)
+        base = pos - up * 0.25
+        card(bm2, uvl2, base, up, perp, size, size)
+        card(bm2, uvl2, base, up, rot_about(perp, up, math.pi / 2 + rnd.uniform(-.3, .3)), size, size)
+    foliage = new_obj("OakLeaves", bm2, leaf)
+    for o in (trunk, foliage):               # overall size ~8 m wide / ~7.7 m tall
+        o.scale = (0.78, 0.78, 0.78)
+    export("tree_oak", [trunk, foliage])
+
+def tree_pine():
+    reset(); rnd = random.Random(3)
+    bark = uv_mat("Bark", (0.48, 0.30, 0.15), 0.95); needle = uv_mat("Needles", (0.08, 0.25, 0.1), 0.8)
+    bm = bmesh.new(); uvl = bm.loops.layers.uv.new("UVMap")
+    H = 10.6; n = 16
+    pts = [Vector((math.sin(i * 0.4) * 0.05, math.cos(i * 0.3) * 0.05, H * i / n)) for i in range(n + 1)]
+    rad = [0.30 * (1 + 0.7 * math.exp(-pts[i].z * 2.0)) * (1 - 0.92 * pts[i].z / H) + 0.015 for i in range(n + 1)]
+    tube(bm, uvl, pts, rad, sides=8, uv_len=3.0)
+    trunk = new_obj("PineTrunk", bm, bark)
+    bm2 = bmesh.new(); uvl2 = bm2.loops.layers.uv.new("UVMap")
+    z = 1.6; k = 0
+    while z < H - 0.6:
+        t = (z - 1.6) / (H - 2.2)
+        reach = 2.6 * (1 - t) ** 0.85 + 0.45
+        count = 6 if t < 0.6 else 5
+        a0 = rnd.uniform(0, 2 * math.pi)
+        for i in range(count):
+            az = a0 + i * 2 * math.pi / count + rnd.uniform(-0.25, 0.25)
+            droop = rnd.uniform(0.28, 0.5) * (1 - 0.4 * t)
+            stem = Vector((math.cos(az) * math.cos(droop), math.sin(az) * math.cos(droop), -math.sin(droop))).normalized()
+            horiz = Vector((-math.sin(az), math.cos(az), 0))
+            w = reach * 0.95
+            for ang in (math.pi / 4, -math.pi / 4):          # X cross-section so cards read from any angle
+                right = rot_about(horiz, stem, ang)
+                card(bm2, uvl2, Vector((0, 0, z)) + stem * 0.15, stem, right, w, reach)
+        z += 0.52 - 0.12 * t; k += 1
+    for ang in (0, math.pi / 2):                            # crown tip
+        card(bm2, uvl2, Vector((0, 0, H - 1.5)), Vector((0, 0, 1)), Vector((math.cos(ang), math.sin(ang), 0)), 0.9, 1.7)
+    foliage = new_obj("PineNeedles", bm2, needle)
+    export("tree_pine", [trunk, foliage])
+
+def rock(name, seed, size, flat=0.62, decimate=0.28):
+    reset()
+    bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=4, radius=size)
+    o = bpy.context.active_object
+    off = Vector((seed, seed * 1.7, seed * 0.6))
+    for v in o.data.vertices:
+        p = v.co / size
+        big = noise.fractal(p * 0.9 + off, 0.5, 2.0, 4, noise_basis='PERLIN_ORIGINAL')
+        rid = noise.ridged_multi_fractal(p * 1.8 + off, 0.5, 2.1, 4, 0.8, 1.2, noise_basis='PERLIN_ORIGINAL')
+        fine = noise.fractal(p * 6.0 + off, 0.6, 2.0, 3, noise_basis='PERLIN_ORIGINAL')
+        v.co = v.co * (1 + 0.55 * big + 0.16 * rid + 0.035 * fine)
+        v.co.z *= flat
+        v.co.z = max(v.co.z, -0.28 * size)          # flat-ish underside so it sits on the ground
+    mod = o.modifiers.new("dec", 'DECIMATE'); mod.ratio = decimate
+    bpy.ops.object.modifier_apply(modifier="dec")
+    o.location.z = 0.0
+    finish(o, mat("Rock", (0.5, 0.48, 0.45), 0.92))
+    for p in o.data.polygons: p.use_smooth = True
+    export(name, [o])
 
 for fn in (tree_oak, tree_pine, cottage, deer):
     fn()

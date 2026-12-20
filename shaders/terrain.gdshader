@@ -43,7 +43,7 @@ void fragment() {
 	grass = mix(grass, grass * vec3(1.25, 1.1, 0.7), smoothstep(0.6, 0.85, nm));
 	vec3 rock = mix(vec3(0.29, 0.28, 0.26), vec3(0.50, 0.47, 0.43), nm) * (0.65 + 0.7 * fine);
 	rock *= 0.85 + 0.25 * (0.5 + 0.5 * sin(w_pos.y * 2.2 + nl * 9.0));
-	vec3 sand = vec3(0.74, 0.66, 0.48) * (0.85 + 0.3 * fine);
+	vec3 sand = vec3(0.50, 0.42, 0.29) * (0.85 + 0.3 * fine);
 	vec3 mud = vec3(0.17, 0.12, 0.08) * (0.8 + 0.4 * fine);
 	vec3 snow = vec3(0.92, 0.94, 0.97);
 

@@ -7,6 +7,7 @@ render_mode specular_schlick_ggx, depth_draw_opaque;
 uniform sampler2D normal_a : repeat_enable, filter_linear_mipmap;
 uniform sampler2D normal_b : repeat_enable, filter_linear_mipmap;
 uniform sampler2D depth_tex : hint_depth_texture, repeat_disable, filter_nearest;
+uniform sampler2D screen_tex : hint_screen_texture, repeat_disable, filter_linear_mipmap;
 uniform vec3 shallow_color : source_color = vec3(0.09, 0.42, 0.44);
 uniform vec3 deep_color : source_color = vec3(0.02, 0.10, 0.17);
 uniform vec2 wind_dir = vec2(1.0, 0.35);
@@ -40,8 +41,14 @@ void fragment() {
 	float foam = smoothstep(foam_width, 0.0, depth_m) * smoothstep(0.25, 0.8, foam_noise + (foam_width - depth_m) * 0.25);
 	col = mix(col, vec3(0.95), clamp(foam, 0.0, 1.0));
 
-	ALBEDO = col;
-	ALPHA = clamp(0.25 + (1.0 - exp(-depth_m * 0.9)) * 0.7 + foam, 0.0, 1.0);
+	// Refraction: sample the already-rendered scene with a normal-driven offset; fade it out with depth.
+	float opacity = clamp(0.25 + (1.0 - exp(-depth_m * 0.9)) * 0.7 + foam, 0.0, 1.0);
+	vec2 off = nm.xy * 0.035 * (1.0 - exp(-depth_m * 0.7));
+	vec3 refr = textureLod(screen_tex, SCREEN_UV + off, 0.0).rgb;
+	refr *= mix(vec3(1.0), vec3(0.55, 0.8, 0.85), clamp(depth_m * 0.25, 0.0, 1.0));
+	ALBEDO = col * opacity;
+	EMISSION = refr * (1.0 - opacity);
+	ALPHA = 1.0;
 	ROUGHNESS = mix(0.04, 0.5, foam);
 	SPECULAR = 0.6;
 	METALLIC = 0.0;

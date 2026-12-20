@@ -22,11 +22,15 @@ func _initialize() -> void:
 		main.player.rotation = Vector3(0, deg_to_rad(v[2]), 0)
 		main.player.head.rotation.x = deg_to_rad(v[3])
 		main.time_of_day = v[4]
+		# pump streaming without rendering (software GPUs are slow); then render a few frames only
 		var frames := 0
-		while (not main.is_idle() or frames < 20) and frames < 1500:
-			await process_frame
+		while frames < 6000 and not (main.is_idle() and frames > 5):
+			main._stream_chunks()
+			main._integrate_results()
+			OS.delay_msec(2)
 			frames += 1
-		for k in range(8):
+		main._update_sky_and_sun()
+		for k in range(10):
 			await process_frame
 		var img := root.get_viewport().get_texture().get_image()
 		var path := "%s/shot_%d.png" % [out_dir, n]

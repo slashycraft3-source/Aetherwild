@@ -80,6 +80,14 @@ func _setup_environment() -> void:
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
 	env.tonemap_exposure = 1.0
+	env.glow_enabled = true
+	env.glow_intensity = 0.35
+	env.glow_strength = 0.9
+	env.glow_bloom = 0.04
+	env.glow_hdr_threshold = 1.1
+	env.adjustment_enabled = true
+	env.adjustment_contrast = 1.07
+	env.adjustment_saturation = 1.1
 	env.fog_enabled = true
 	env.fog_density = 0.0011
 	env.fog_aerial_perspective = 0.4
@@ -262,15 +270,18 @@ func _check_spawn_ready(key: Vector2i) -> void:
 func _make_chunk_node(d: Dictionary) -> Node3D:
 	var root := Node3D.new()
 	root.position = Vector3(d["cx"] * CHUNK_SIZE, 0.0, d["cz"] * CHUNK_SIZE)
-	var mesh: ArrayMesh = d["mesh"]
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, d["arrays"])
 	mesh.surface_set_material(0, terrain_mat)
 	var mi := MeshInstance3D.new()
 	mi.mesh = mesh
 	root.add_child(mi)
-	if d.has("shape"):
+	if d.has("faces"):
 		var body := StaticBody3D.new()
 		var cs := CollisionShape3D.new()
-		cs.shape = d["shape"]
+		var shape := ConcavePolygonShape3D.new()
+		shape.set_faces(d["faces"])
+		cs.shape = shape
 		body.add_child(cs)
 		root.add_child(body)
 		var cols: PackedFloat32Array = d["colliders"]

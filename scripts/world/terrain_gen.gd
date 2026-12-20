@@ -7,7 +7,7 @@ extends RefCounted
 const WATER_LEVEL := 2.0
 const TREE_CELL := 5.0
 const ROCK_CELL := 13.0
-const GRASS_CELL := 1.25
+const GRASS_CELL := 1.6
 
 var seed_value: int
 var _continent: FastNoiseLite
@@ -109,11 +109,17 @@ func build_chunk_data(cx: int, cz: int, size: float, cells: int, opts: Dictionar
 	arrays[Mesh.ARRAY_NORMAL] = norms
 	arrays[Mesh.ARRAY_COLOR] = cols
 	arrays[Mesh.ARRAY_INDEX] = idx
-	var mesh := ArrayMesh.new()
-	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-	var data := {"mesh": mesh, "cx": cx, "cz": cz, "opts": opts}
+	# NOTE: no RenderingServer/PhysicsServer calls here. This runs on worker threads, and server calls that
+	# return values would block until the main thread processes a frame. The main thread builds the
+	# ArrayMesh / ConcavePolygonShape3D from these plain arrays.
+	var data := {"arrays": arrays, "cx": cx, "cz": cz, "opts": opts}
 	if opts.get("collision", false):
-		data["shape"] = mesh.create_trimesh_shape()
+		var nf := cells * cells * 6          # grid triangles only (skirts excluded)
+		var faces := PackedVector3Array()
+		faces.resize(nf)
+		for q in range(nf):
+			faces[q] = verts[idx[q]]
+		data["faces"] = faces
 	_scatter(data, origin, size, opts)
 	return data
 
@@ -195,10 +201,10 @@ func _scatter(data: Dictionary, origin: Vector2, size: float, opts: Dictionary) 
 				var pos := Vector3(lx, h - 0.1, lz)
 				if kind < pine_p:
 					_push(pine, pos, yaw, sc)
-					colliders.append_array([lx, h, lz, 0.33 * sc, 9.8 * sc])
+					colliders.append_array([lx, h, lz, 0.38 * sc, 10.0 * sc])
 				else:
 					_push(oak, pos, yaw, sc)
-					colliders.append_array([lx, h, lz, 0.33 * sc, 4.5 * sc])
+					colliders.append_array([lx, h, lz, 0.42 * sc, 4.5 * sc])
 	if opts.get("rocks", false):
 		var rng2 := _rng_for(cx, cz, 23)
 		var cells2 := int(size / ROCK_CELL)
@@ -222,10 +228,10 @@ func _scatter(data: Dictionary, origin: Vector2, size: float, opts: Dictionary) 
 				var pos := Vector3(lx, h - 0.12 * sc, lz)
 				if which < 0.6:
 					_push(rock_a, pos, yaw, sc)
-					colliders.append_array([lx, h - 0.12 * sc, lz, 0.85 * sc, 1.1 * sc])
+					colliders.append_array([lx, h - 0.12 * sc, lz, 1.05 * sc, 1.0 * sc])
 				else:
 					_push(rock_b, pos, yaw, sc)
-					colliders.append_array([lx, h - 0.12 * sc, lz, 1.4 * sc, 2.0 * sc])
+					colliders.append_array([lx, h - 0.12 * sc, lz, 1.7 * sc, 1.5 * sc])
 	var gd: float = opts.get("grass_density", 0.0)
 	if opts.get("grass", false) and gd > 0.0:
 		var rng3 := _rng_for(cx, cz, 37)
@@ -258,13 +264,17 @@ func _scatter(data: Dictionary, origin: Vector2, size: float, opts: Dictionary) 
 ## Synchronous convenience (tests, tools): mesh (+ optional collision) as a scene node.
 func build_chunk(cx: int, cz: int, size: float, cells: int, with_collision: bool) -> MeshInstance3D:
 	var d := build_chunk_data(cx, cz, size, cells, {"collision": with_collision})
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, d["arrays"])
 	var mi := MeshInstance3D.new()
-	mi.mesh = d["mesh"]
+	mi.mesh = mesh
 	mi.position = Vector3(cx * size, 0.0, cz * size)
 	if with_collision:
 		var body := StaticBody3D.new()
 		var cs := CollisionShape3D.new()
-		cs.shape = d["shape"]
+		var shape := ConcavePolygonShape3D.new()
+		shape.set_faces(d["faces"])
+		cs.shape = shape
 		body.add_child(cs)
 		mi.add_child(body)
 	return mi
