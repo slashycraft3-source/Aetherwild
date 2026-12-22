@@ -7,7 +7,7 @@ Godot 4.4.1 (GDScript, Mobile/Vulkan renderer). See `docs/DECISION_REPORT.md` fo
 **Verified by automated tests (headless, desktop CPU)** - run with `godot --headless -s tests/<name>.gd`
 - `m1_test` (13 checks): terrain determinism, seams, winding, skirts, streaming (81 near chunks), vegetation, player on ground.
 - `assets_test`: all 8 models import (incl. the two low-poly tree LODs).
-- `water_test` (12 checks): mass conserved exactly in a closed basin; potential energy never increases (no uphill flow); water on a slope moves downhill; with rain/springs/infiltration/evaporation/open edges the ledger balances to 5e-9 m3 against ~3900 m3 of inflow; no negative or NaN depth under violent rain; water collects in depressions; re-centring accounts for dropped water. One step of a 64x64 grid costs 4.6 ms on a desktop CPU (GDScript), so a phone cost is unmeasured.
+- `water_test` (19 checks), including comparisons with **analytic solutions**: lake at rest stays exactly at rest (flux 0.0); closed-basin mass conservation; no uphill flow; **Manning plane at equilibrium** (50 mm/h on a 2 % slope: depth profile within 3.6 % of h=(n i x/sqrt(S))^0.6, outflow/inflow = 1.000); **Green-Ampt cumulative infiltration** equals the analytic implicit solution at real time and on the x20 clock; ledger balances (1e-7 m3 of 1774 m3); no negative/NaN depth under 400 mm/h; re-centring accounting. One step of a 64x64 grid costs about 6-10 ms on a desktop CPU (GDScript); phone cost unmeasured.
 - `weather_test`: all five states visited in a simulated day, variables bounded, no jumps, thunder produced, deterministic, surfaces dry in sun.
 - `audio_test`: synthesised clips are finite, loop seams smooth, deterministic. **Nobody has listened to them**; this is numeric only.
 - Software-GPU renders (llvmpipe) of rain / overcast and Low preset: shaders compile and draw (`docs/m3_rain.png`). Says nothing about phone speed.
@@ -30,14 +30,25 @@ Godot 4.4.1 (GDScript, Mobile/Vulkan renderer). See `docs/DECISION_REPORT.md` fo
 | Rain | GPU particle streaks that follow the player, density scales with intensity and preset |
 | Wind | Global wind vector bends trees and grass (lean + flutter), roughens water |
 | Wet world | Surfaces darken and gloss with wetness; foliage darkens |
-| Water simulation | Shallow-water face-flux model on a 120-290 m window around the player (by preset), on a worker thread, real time (2 x 0.25 s steps every 0.5 s). Rain, springs, soil infiltration, evaporation, sea absorbs. Feeds the terrain shader: puddles, moving runoff, soil moisture, rain ripples |
+| Water simulation | **Physically based**, see below. Window of 120-290 m around the player (by preset), worker thread, flow in real time (2 x 0.25 s steps per 0.5 s). Feeds the terrain shader: puddles, moving runoff, soil moisture, rain ripples |
+| Rain collision + splashes | Drops spawn 13 m above the local ground and die when they reach the terrain or sea level (ground height looked up in a heightmap texture taken from the simulation grid). Where they land: expanding splash rings and small droplet jets. All GPU particles (`rain_particles.gdshader`) |
+| Wet props | Rocks (triplanar) and bark use `prop_wet.gdshader`: darker and glossier as wetness rises, upward faces wetter |
+| UI icons | SVG icons (`assets/ui/`, hand-authored, rendered/checked with rsvg-convert) on the touch buttons; the weather button shows the current weather |
 | Audio | Procedurally synthesised rain, wind, thunder, birds, running water (F5 mutes) |
+
+## Hydrology model (what is real, what is not)
+- **Flow**: shallow-water equations in the local-inertial form of de Almeida et al. (2012, as in LISFLOOD-FP) with semi-implicit **Manning** friction. Roughness n from the TR-55 sheet-flow table: sand 0.03, rock 0.035, clay/bare 0.05, short grass 0.15, forest 0.40.
+- **Infiltration**: **Green-Ampt**, solved implicitly each step; Ks and suction*moisture-deficit per surface class from the Rawls et al. (1983) textbook table (loam 1.3 cm/h, sand 11.8 cm/h, clay 0.06 cm/h; quoted from memory, not re-checked; rock Ks is an assumed order of magnitude). Capacity recovers with an **assumed** 6 h time constant.
+- **Rain / evaporation in real units**: 40 mm/h x intensity^2 (moderate rain 12 mm/h, storm 40 mm/h); evaporation ~5 mm/day scaled by sun and cloud. Springs 2 L/s each.
+- **Clock compression**: rain, infiltration, evaporation and capacity recovery run `hydro_clock` x faster than flow (default **20**; F6 cycles 1 / 20 / 60). At 1 a 2-minute shower is 2 minutes of rain and nothing visible happens on grass (physically correct: loam absorbs 13 mm/h); at 20 it behaves like ~40 minutes of rain. Flow speeds are always real.
+- Consequence you can see: grass slopes absorb moderate rain; **rock, sand-to-clay lowlands and saturated ground run off first**, and heavy storms form puddles and rivulets.
+- **Not real**: no calibration against any real catchment or gauge data; 3 m cells (small streams unresolved); local window (water leaving it is gone); no erosion, sediment, groundwater flow, snow; no convective acceleration (wrong for hydraulic jumps); a positivity/CFL safety limiter clips fluxes on steep terrain (about 0.02 % of face updates in the 800-step test run, none in the plane test).
 
 ## NOT verified / known issues
 - **No frame-time, memory or thermal measurements on a phone.** Preset numbers are guesses; the governor is untested on a device.
-- Water simulation is a game-scale approximation: accelerated hydrology rates (not real mm/h), local window only (water leaving it is lost), springs placed procedurally, no erosion or sediment, a sim cell is 3 m so small streams are not resolved. The window re-computes terrain on re-centring (about n*n height samples) on the worker thread; cost on a phone is unmeasured.
+- Water simulation: see the hydrology section. Phone cost of the 6-10 ms (desktop) step is unmeasured; the window re-computes terrain on re-centring on the worker thread.
 - Puddles are drawn in the terrain shader (not a separate water mesh): no refraction or foam on them, only on the sea/lakes (High+).
-- Rain streaks do not collide with terrain or roofs and there are no splash particles; rain falls through overhangs. Rocks and bark do not get wet (they use the standard material, which cannot read the weather globals).
+- Rain collides with the terrain and sea only: it still falls through tree canopies, rocks and roofs. Splash rings/jets are unlit, camera-independent decorations, not physically simulated droplets. The wet-prop effect is darkening + gloss only (no running water, no puddle on rock tops).
 - Audio is simple filtered-noise synthesis and non-spatial; not auditioned by a person. Thunder has no direction.
 - Trees: LOD swap pops; no impostors. Grass is sparse tufts. Textures are procedural, not scanned PBR; steep rock slopes stretch.
 - Not photoreal: no GI / SSAO / SSR on the Mobile renderer, no volumetric clouds, no HDR output.

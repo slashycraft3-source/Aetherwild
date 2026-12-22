@@ -12,8 +12,8 @@ var rock_b: Mesh
 var tuft: Mesh
 var foliage_shader: Shader
 var grass_material: ShaderMaterial
-var bark_mat: StandardMaterial3D
-var rock_mat: StandardMaterial3D
+var bark_mat: ShaderMaterial     # bark + rock use prop_wet.gdshader so they get wet in the rain
+var rock_mat: ShaderMaterial
 var leaf_mat: ShaderMaterial
 var needle_mat: ShaderMaterial
 
@@ -25,22 +25,25 @@ func _tex(path: String) -> Texture2D:
 
 func _init() -> void:
 	foliage_shader = load("res://shaders/foliage.gdshader")
-	bark_mat = StandardMaterial3D.new()
-	bark_mat.albedo_texture = _tex("res://assets/textures/bark_albedo.png")
-	bark_mat.normal_enabled = true
-	bark_mat.normal_texture = _tex("res://assets/textures/bark_normal.png")
-	bark_mat.normal_scale = 1.2
-	bark_mat.roughness = 0.95
-	bark_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
-	rock_mat = StandardMaterial3D.new()
-	rock_mat.albedo_texture = _tex("res://assets/textures/rock_albedo.png")
-	rock_mat.normal_enabled = true
-	rock_mat.normal_texture = _tex("res://assets/textures/rock_normal.png")
-	rock_mat.normal_scale = 1.4
-	rock_mat.roughness = 0.9
-	rock_mat.uv1_triplanar = true
-	rock_mat.uv1_scale = Vector3(0.35, 0.35, 0.35)
-	rock_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	var wet_shader: Shader = load("res://shaders/prop_wet.gdshader")
+	bark_mat = ShaderMaterial.new()
+	bark_mat.shader = wet_shader
+	bark_mat.set_shader_parameter("albedo_tex", _tex("res://assets/textures/bark_albedo.png"))
+	bark_mat.set_shader_parameter("normal_tex", _tex("res://assets/textures/bark_normal.png"))
+	bark_mat.set_shader_parameter("normal_scale", 1.2)
+	bark_mat.set_shader_parameter("roughness_dry", 0.95)
+	bark_mat.set_shader_parameter("roughness_wet", 0.4)
+	bark_mat.set_shader_parameter("wet_darken", 0.45)
+	rock_mat = ShaderMaterial.new()
+	rock_mat.shader = wet_shader
+	rock_mat.set_shader_parameter("albedo_tex", _tex("res://assets/textures/rock_albedo.png"))
+	rock_mat.set_shader_parameter("normal_tex", _tex("res://assets/textures/rock_normal.png"))
+	rock_mat.set_shader_parameter("normal_scale", 1.0)
+	rock_mat.set_shader_parameter("triplanar", true)
+	rock_mat.set_shader_parameter("tri_scale", 0.35)
+	rock_mat.set_shader_parameter("roughness_dry", 0.9)
+	rock_mat.set_shader_parameter("roughness_wet", 0.22)
+	rock_mat.set_shader_parameter("wet_darken", 0.42)
 	leaf_mat = ShaderMaterial.new()
 	leaf_mat.shader = foliage_shader
 	leaf_mat.set_shader_parameter("card_tex", _tex("res://assets/textures/leaf_oak.png"))

@@ -30,7 +30,16 @@ var terrain_mat: ShaderMaterial
 var water_mat: ShaderMaterial
 var rain_mat: ShaderMaterial
 var rain_fx: GPUParticles3D
-var rain_pm: ParticleProcessMaterial
+var splash_fx: GPUParticles3D
+var jet_fx: GPUParticles3D
+var _pmats: Array[ShaderMaterial] = []   # particle materials (rain, rings, jets) sharing the height map
+var _light_mats: Array[ShaderMaterial] = []
+var _height_tex: ImageTexture
+var _height_bytes := PackedByteArray()
+var _height_org := Vector2.ZERO
+var _height_new := false
+var _height_ready := false
+var hydro_clock := 20.0             # vertical-process clock compression of the water simulation (1 = real time)
 var audio: WeatherAudio
 var hud: Label
 var water_full: Shader
@@ -86,7 +95,7 @@ var _gov_high := 0
 var _gov_grace_until := 0
 var _fps := 60.0
 var _hud_timer := 0.0
-var _rain_gravity := Vector3.ZERO
+var _rain_wind := Vector3.ZERO
 var _audio_timer := 0.0
 
 func _ready() -> void:
@@ -181,29 +190,51 @@ func _setup_water() -> void:
 	add_child(water)
 
 func _setup_rain() -> void:
+	# empty height map until the first simulation tick
+	_height_tex = ImageTexture.create_from_image(Image.create(2, 2, false, Image.FORMAT_RF))
+	var pshader: Shader = load("res://shaders/rain_particles.gdshader")
+	# 1) drops
 	rain_mat = ShaderMaterial.new()
 	rain_mat.shader = load("res://shaders/rain.gdshader")
 	var quad := QuadMesh.new()
 	quad.size = Vector2(0.022, 0.6)
 	quad.material = rain_mat
-	rain_pm = ParticleProcessMaterial.new()
-	rain_pm.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_BOX
-	rain_pm.emission_box_extents = Vector3(14.0, 0.3, 14.0)
-	rain_pm.direction = Vector3(0, -1, 0)
-	rain_pm.spread = 1.5
-	rain_pm.initial_velocity_min = 11.0
-	rain_pm.initial_velocity_max = 14.0
-	rain_pm.gravity = Vector3(0, -3, 0)
-	rain_fx = GPUParticles3D.new()
-	rain_fx.process_material = rain_pm
-	rain_fx.draw_pass_1 = quad
-	rain_fx.lifetime = 1.5
-	rain_fx.preprocess = 1.5
-	rain_fx.local_coords = false
-	rain_fx.visibility_aabb = AABB(Vector3(-22, -26, -22), Vector3(44, 40, 44))
-	rain_fx.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	rain_fx.emitting = false
-	add_child(rain_fx)
+	rain_fx = _make_particles(pshader, 0, quad, 1.1)
+	# 2) splash rings on the ground
+	var ring_mat := ShaderMaterial.new()
+	ring_mat.shader = load("res://shaders/splash_ring.gdshader")
+	var ring := QuadMesh.new()
+	ring.size = Vector2(0.34, 0.34)
+	ring.orientation = PlaneMesh.FACE_Y
+	ring.material = ring_mat
+	splash_fx = _make_particles(pshader, 1, ring, 0.4)
+	# 3) droplets thrown up by the splash
+	var jet_mat := ShaderMaterial.new()
+	jet_mat.shader = load("res://shaders/splash_jet.gdshader")
+	var dot := QuadMesh.new()
+	dot.size = Vector2(0.03, 0.03)
+	dot.material = jet_mat
+	jet_fx = _make_particles(pshader, 2, dot, 0.45)
+	_light_mats = [rain_mat, ring_mat, jet_mat]
+
+func _make_particles(pshader: Shader, mode: int, mesh: Mesh, life: float) -> GPUParticles3D:
+	var pm := ShaderMaterial.new()
+	pm.shader = pshader
+	pm.set_shader_parameter("mode", mode)
+	pm.set_shader_parameter("water_level", TerrainGen.WATER_LEVEL)
+	pm.set_shader_parameter("height_tex", _height_tex if _height_tex != null else null)
+	_pmats.append(pm)
+	var fx := GPUParticles3D.new()
+	fx.process_material = pm
+	fx.draw_pass_1 = mesh
+	fx.lifetime = life
+	fx.preprocess = life
+	fx.local_coords = false
+	fx.visibility_aabb = AABB(Vector3(-22, -40, -22), Vector3(44, 80, 44))
+	fx.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	fx.emitting = false
+	add_child(fx)
+	return fx
 
 func _spawn_player() -> void:
 	player = preload("res://scripts/player/player.gd").new()
@@ -239,10 +270,17 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_F3: toggle_debug()
 			KEY_F4: auto_quality = not auto_quality
 			KEY_F5: audio.enabled = not audio.enabled
+			KEY_F6: cycle_hydro_clock()
 
 func next_weather() -> void:
 	weather.next_state_manual()
 	_sky_timer = 0.0
+
+## Water-simulation clock: 1 = real time, 20 = default game compression, 60 = fast.
+func cycle_hydro_clock() -> void:
+	hydro_clock = 1.0 if hydro_clock >= 60.0 else (20.0 if hydro_clock < 20.0 else 60.0)
+	if sim != null:
+		sim.clock = hydro_clock
 
 func toggle_debug() -> void:
 	debug_hud = not debug_hud
@@ -278,6 +316,8 @@ func set_quality(level: int) -> void:
 	water_mat.shader = water_full if int(preset["water"]) == 1 else water_simple
 	sky_mat.set_shader_parameter("cloud_detail", 1.0 if int(preset["cloud_quality"]) > 0 else 0.0)
 	rain_fx.amount = int(preset["rain_amount"])
+	splash_fx.amount = maxi(40, int(preset["rain_amount"] * 0.12))
+	jet_fx.amount = maxi(30, int(preset["rain_amount"] * 0.07))
 	# internal render resolution (bilinear upscale)
 	_set_res_scale(float(preset["scale"]))
 	_gov_low = 0
@@ -381,22 +421,37 @@ func _update_sky_and_sun(force := true, delta := 0.0) -> void:
 		sky_mat.set_shader_parameter("cloud_dark", clampf(w.storm * 0.75 + w.rain * 0.35, 0.0, 1.0))
 		sky_mat.set_shader_parameter("night", 1.0 - day)
 		env.fog_light_color = hor
-		rain_mat.set_shader_parameter("light_level", clampf(day * (1.0 - 0.4 * w.cloud) + 0.12, 0.0, 1.0))
+		var ll := clampf(day * (1.0 - 0.4 * w.cloud) + 0.12, 0.0, 1.0)
+		for m in _light_mats:
+			m.set_shader_parameter("light_level", ll)
 
 # ---------------------------------------------------------------- rain particles
 
 func _update_rain() -> void:
 	var r := weather.rain
-	rain_fx.emitting = r > 0.02
-	if not rain_fx.emitting:
+	var on := r > 0.02
+	rain_fx.emitting = on
+	splash_fx.emitting = on
+	jet_fx.emitting = on
+	if not on:
 		return
-	rain_fx.global_position = player.global_position + Vector3(0.0, 11.0, 0.0)
-	rain_fx.amount_ratio = clampf(r, 0.05, 1.0)
+	var pos := player.global_position
+	rain_fx.global_position = pos
+	splash_fx.global_position = pos
+	jet_fx.global_position = pos
+	var ratio := clampf(r, 0.05, 1.0)
+	rain_fx.amount_ratio = ratio
+	splash_fx.amount_ratio = ratio
+	jet_fx.amount_ratio = ratio
 	var wv := weather.wind_vector()
-	var g := Vector3(wv.x * 0.8, -3.0, wv.y * 0.8)
-	if g.distance_to(_rain_gravity) > 0.4:
-		_rain_gravity = g
-		rain_pm.gravity = g
+	var w3 := Vector3(wv.x, 0.0, wv.y)
+	if w3.distance_to(_rain_wind) > 0.3:
+		_rain_wind = w3
+		for pm in _pmats:
+			pm.set_shader_parameter("wind", w3)
+	if not _height_ready:
+		for pm in _pmats:
+			pm.set_shader_parameter("fallback_ground", pos.y - 1.0)
 
 # ---------------------------------------------------------------- audio
 
@@ -446,6 +501,9 @@ func _restart_sim() -> void:
 		_sim_task = -1
 	var n := int(preset["sim_n"])
 	sim = WaterSim.new(terrain, n, 3.0)
+	sim.clock = hydro_clock
+	_height_ready = false
+	_height_new = false
 	_sim_center = Vector2(1e9, 1e9)
 	_sim_ready_once = false
 	_sim_new = false
@@ -454,10 +512,16 @@ func _restart_sim() -> void:
 	_sim_tex = ImageTexture.create_from_image(_sim_img)
 	terrain_mat.set_shader_parameter("sim_tex", _sim_tex)
 	terrain_mat.set_shader_parameter("sim_extent", 0.0)
+	for pm in _pmats:
+		pm.set_shader_parameter("h_n", 0.0)
 
+## Real units: rain 40 mm/h * intensity^2 (0.55 -> 12 mm/h "moderate", 1.0 -> 40 mm/h "very heavy"),
+## potential evaporation ~5 mm/day scaled by daylight and cloud. Returns m/s. (The vertical clock compression
+## `hydro_clock` is applied inside WaterSim.)
 func _sim_rates() -> Vector2:
 	var sun_f := clampf(_elev, 0.0, 1.0) * (1.0 - weather.cloud * 0.7)
-	return Vector2(weather.rain * 6.0e-4, 1.2e-4 * (0.2 + 0.8 * sun_f))
+	var mm_h := 40.0 * weather.rain * weather.rain
+	return Vector2(mm_h / 3.6e6, 5.8e-8 * (0.2 + 1.6 * sun_f))
 
 func _update_sim(delta: float) -> void:
 	# pick up a finished tick
@@ -469,8 +533,14 @@ func _update_sim(delta: float) -> void:
 		var bytes := _sim_bytes
 		var org := _sim_origin_out
 		_sim_new = false
+		var hb := _height_bytes
+		var hnew := _height_new
+		var horg := _height_org
+		_height_new = false
 		_mutex.unlock()
 		_apply_sim_texture(bytes, org)
+		if hnew:
+			_apply_height_texture(hb, horg)
 	_sim_timer -= delta
 	if _sim_timer <= 0.0 and _sim_task < 0 and _spawn_ready:
 		_sim_timer = SIM_INTERVAL
@@ -480,19 +550,26 @@ func _update_sim(delta: float) -> void:
 
 func _sim_work(center: Vector2, rain_rate: float, evap: float, steps: int) -> void:
 	var t0 := Time.get_ticks_usec()
+	var recentred := false
 	if _sim_center.x > 1e8 or center.distance_to(_sim_center) > sim.extent() * 0.2:
 		sim.recenter(center)
 		_sim_center = center
+		recentred = true
 	for i in range(steps):
 		sim.step(0.25, rain_rate, evap)
 	var bytes := sim.encode().duplicate()
 	var st := {"volume": sim.total_volume(), "ledger": sim.ledger_error(), "ms": (Time.get_ticks_usec() - t0) / 1000.0}
+	var hb := sim.height_bytes() if recentred else PackedByteArray()
 	_mutex.lock()
 	_sim_bytes = bytes
 	_sim_origin_out = sim.origin
 	_sim_stats = st
 	_sim_new = true
 	_sim_ready_once = true
+	if recentred:
+		_height_bytes = hb
+		_height_org = sim.origin
+		_height_new = true
 	_mutex.unlock()
 
 func _apply_sim_texture(bytes: PackedByteArray, org: Vector2) -> void:
@@ -500,6 +577,16 @@ func _apply_sim_texture(bytes: PackedByteArray, org: Vector2) -> void:
 	_sim_tex.update(_sim_img)
 	terrain_mat.set_shader_parameter("sim_origin", org)
 	terrain_mat.set_shader_parameter("sim_extent", sim.extent())
+
+func _apply_height_texture(bytes: PackedByteArray, org: Vector2) -> void:
+	var img := Image.create_from_data(sim.n, sim.n, false, Image.FORMAT_RF, bytes)
+	_height_tex = ImageTexture.create_from_image(img)    # new texture: the grid size can change with the preset
+	for pm in _pmats:
+		pm.set_shader_parameter("height_tex", _height_tex)
+		pm.set_shader_parameter("h_origin", org)
+		pm.set_shader_parameter("h_cell", sim.cell)
+		pm.set_shader_parameter("h_n", float(sim.n))
+	_height_ready = true
 
 ## Test / screenshot helper: advance the simulation synchronously by `seconds` of simulated time.
 func warm_sim(seconds: float) -> void:
@@ -513,6 +600,7 @@ func warm_sim(seconds: float) -> void:
 	_sim_origin_out = sim.origin
 	_sim_ready_once = true
 	_apply_sim_texture(_sim_bytes, sim.origin)
+	_apply_height_texture(sim.height_bytes(), sim.origin)
 
 # ---------------------------------------------------------------- HUD
 
@@ -533,8 +621,8 @@ func _update_hud(delta: float) -> void:
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME) / 1000.0),
 			int(OS.get_static_memory_usage() / 1048576.0)]
-		t += "\nchunks %d  pending %d  |  sim n=%d  tick %.1f ms  water %.1f m3  ledger err %.1e m3" % [
-			chunks.size(), _pending.size(), sim.n, st["ms"], st["volume"], st["ledger"]]
+		t += "\nchunks %d  pending %d  |  sim n=%d  tick %.1f ms  water %.1f m3  ledger err %s m3  hydro x%d" % [
+			chunks.size(), _pending.size(), sim.n, st["ms"], st["volume"], String.num_scientific(st["ledger"]), int(hydro_clock)]
 	hud.text = t
 
 # ---------------------------------------------------------------- streaming

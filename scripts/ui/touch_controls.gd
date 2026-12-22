@@ -11,6 +11,18 @@ var _stick_origin := Vector2.ZERO
 var _stick_pos := Vector2.ZERO
 var _look_id := -1
 var _buttons := {}   # name -> {rect: Rect2, id: int}
+var _icons := {}     # name -> Texture2D (SVG, imported at 2x)
+var _wx_state := ""
+
+func _icon(name: String) -> Texture2D:
+	if not _icons.has(name):
+		_icons[name] = load("res://assets/ui/%s.svg" % name)
+	return _icons[name]
+
+func _process(_d: float) -> void:
+	if main != null and main.weather != null and main.weather.state != _wx_state:
+		_wx_state = main.weather.state
+		queue_redraw()
 
 func _ready() -> void:
 	set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -86,5 +98,15 @@ func _draw() -> void:
 		draw_circle(_stick_origin + (_stick_pos - _stick_origin).limit_length(STICK_RADIUS), 36, Color(1, 1, 1, 0.35))
 	for b in _buttons:
 		var r: Rect2 = _buttons[b]["rect"]
-		draw_circle(r.get_center(), r.size.x * 0.5, Color(1, 1, 1, 0.22 if _buttons[b]["id"] == -1 else 0.45))
-		draw_string(ThemeDB.fallback_font, r.position + Vector2(8, r.size.y * 0.55), b.to_upper(), HORIZONTAL_ALIGNMENT_LEFT, r.size.x - 16, 20, Color(1, 1, 1, 0.8))
+		var down: bool = _buttons[b]["id"] != -1
+		draw_circle(r.get_center(), r.size.x * 0.5, Color(0, 0, 0, 0.30 if not down else 0.5))
+		draw_arc(r.get_center(), r.size.x * 0.5 - 1.5, 0, TAU, 40, Color(1, 1, 1, 0.55 if not down else 0.9), 3.0)
+		var icon_name: String = b
+		if b == "weather":
+			icon_name = "w_" + (_wx_state if _wx_state != "" else "clear")
+		var tex := _icon(icon_name)
+		if tex != null:
+			var isz := r.size.x * 0.58
+			draw_texture_rect(tex, Rect2(r.get_center() - Vector2(isz, isz) * 0.5, Vector2(isz, isz)), false, Color(1, 1, 1, 0.9 if not down else 1.0))
+		else:
+			draw_string(ThemeDB.fallback_font, r.position + Vector2(8, r.size.y * 0.55), b.to_upper(), HORIZONTAL_ALIGNMENT_LEFT, r.size.x - 16, 20, Color(1, 1, 1, 0.8))
