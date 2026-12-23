@@ -117,6 +117,18 @@ func _initialize() -> void:
 	check("Manning plane: depth profile within 12% of analytic", worst < 0.12, "worst %.1f%%;%s (numeric/analytic)" % [worst * 100.0, line])
 	check("Manning plane: safety limiter never needed", sp.limiter_hits == 0, "hits=%d" % sp.limiter_hits)
 
+	# ---- 4b. the game steps with dt = 0.5 s: same plane benchmark at that step
+	var sp5 := _blank(N, false)
+	sp5.edge_min_slope = 0.0
+	for k in range(N * N):
+		sp5.z[k] = S * 3.0 * (N - 1 - (k % N)); sp5.man[k] = nman
+	for i in range(3000): sp5.step(0.5, rain, 0.0)
+	var worst5 := 0.0
+	for i: int in [8, 16, 24, 32, 40]:
+		var h5: float = pow(nman * rain * (i + 0.5) * 3.0 / sqrt(S), 0.6)
+		worst5 = maxf(worst5, absf(sp5.d[(N / 2) * N + i] - h5) / h5)
+	check("Manning plane at the game's dt=0.5 s within 12%", worst5 < 0.12, "worst %.1f%%" % (worst5 * 100.0))
+
 	# ---- 5. Green-Ampt cumulative infiltration (analytic), real time and compressed clock
 	var ksv := 3.67e-6; var gav := 0.0267
 	for cfg in [[1.0, 0.5, [600.0, 1800.0, 3600.0]], [20.0, 0.25, [600.0, 1800.0, 3600.0]]]:

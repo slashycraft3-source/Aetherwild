@@ -193,6 +193,8 @@ func step(dt: float, rain_rate: float, evap_rate: float) -> void:
 				for it in range(6):
 					var g := (f1 - f_cum) - aa * log((aa + f1) / (aa + f_cum)) - kdt
 					f1 = maxf(f1 - g * (aa + f1) / f1, f_cum)
+					if absf(g) < 1.0e-7:       # converged to 0.1 micrometre
+						break
 				var inf := minf(dk, f1 - f_cum)    # limited by the water that is actually there
 				dk -= inf
 				m_infil += inf * a
@@ -212,6 +214,9 @@ func step(dt: float, rain_rate: float, evap_rate: float) -> void:
 		for i in range(nn - 1):
 			var ka := row + i
 			var kb := ka + 1
+			if d[ka] <= 1.0e-5 and d[kb] <= 1.0e-5:
+				qx[ka] = 0.0
+				continue
 			var ha := z[ka] + d[ka]
 			var hb := z[kb] + d[kb]
 			var hf := maxf(ha, hb) - maxf(z[ka], z[kb])
@@ -241,6 +246,9 @@ func step(dt: float, rain_rate: float, evap_rate: float) -> void:
 		for i in range(nn):
 			var ka2 := row2 + i
 			var kb2 := ka2 + nn
+			if d[ka2] <= 1.0e-5 and d[kb2] <= 1.0e-5:
+				qz[ka2] = 0.0
+				continue
 			var ha2 := z[ka2] + d[ka2]
 			var hb2 := z[kb2] + d[kb2]
 			var hf2 := maxf(ha2, hb2) - maxf(z[ka2], z[kb2])

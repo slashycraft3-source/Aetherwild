@@ -14,7 +14,8 @@ const TREE_LOD_FROM := 2          # chunk ring (Chebyshev distance) from which l
 const DETAIL_RING := 3            # terrain fine-detail texture reads only within this ring
 const SKY_UPDATE_SECONDS := 1.5   # sky-material changes force a radiance re-filter, so they are throttled
 const SIM_INTERVAL := 0.5
-const SIM_STEPS := 2              # x 0.25 s  => the simulation runs in real time
+const SIM_STEPS := 1
+const SIM_DT := 0.5                # one 0.5 s step per 0.5 s => real time (validated in water_test.gd)
 const MIN_SCALE := 0.5
 
 var terrain: TerrainGen
@@ -39,6 +40,12 @@ var _height_bytes := PackedByteArray()
 var _height_org := Vector2.ZERO
 var _height_new := false
 var _height_ready := false
+var bench: Benchmark
+var bench_running := false
+var sim_enabled := true
+var rain_enabled := true
+var chunk_ms_avg := 0.0
+var chunk_count_built := 0
 var hydro_clock := 20.0             # vertical-process clock compression of the water simulation (1 = real time)
 var audio: WeatherAudio
 var hud: Label
@@ -259,6 +266,18 @@ func _setup_ui() -> void:
 	hud.add_theme_constant_override("outline_size", 6)
 	hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	layer.add_child(hud)
+	var bl := Label.new()
+	bl.position = Vector2(16, 10)
+	bl.add_theme_font_size_override("font_size", maxi(fs - 2, 15))
+	bl.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.9))
+	bl.add_theme_constant_override("outline_size", 7)
+	bl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bl.visible = false
+	layer.add_child(bl)
+	bench = Benchmark.new()
+	bench.main = self
+	bench.label = bl
+	add_child(bench)
 
 # ---------------------------------------------------------------- input / buttons
 
@@ -271,6 +290,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_F4: auto_quality = not auto_quality
 			KEY_F5: audio.enabled = not audio.enabled
 			KEY_F6: cycle_hydro_clock()
+			KEY_F7: toggle_benchmark()
 
 func next_weather() -> void:
 	weather.next_state_manual()
@@ -369,9 +389,11 @@ func _governor(delta: float) -> void:
 # ---------------------------------------------------------------- frame loop
 
 func _process(delta: float) -> void:
-	time_of_day = fposmod(time_of_day + delta / DAY_LENGTH_SECONDS, 1.0)
+	if not bench_running:
+		time_of_day = fposmod(time_of_day + delta / DAY_LENGTH_SECONDS, 1.0)
 	_elev = sin((time_of_day - 0.25) * TAU)
-	weather.update(delta, _elev)
+	if not bench_running:
+		weather.update(delta, _elev)
 	_update_sky_and_sun(false, delta)
 	_stream_chunks(delta)
 	_integrate_results()
@@ -380,7 +402,8 @@ func _process(delta: float) -> void:
 	_update_audio(delta)
 	water.position.x = player.position.x
 	water.position.z = player.position.z
-	_governor(delta)
+	if not bench_running:
+		_governor(delta)
 	_update_hud(delta)
 
 func _update_sky_and_sun(force := true, delta := 0.0) -> void:
@@ -429,7 +452,7 @@ func _update_sky_and_sun(force := true, delta := 0.0) -> void:
 
 func _update_rain() -> void:
 	var r := weather.rain
-	var on := r > 0.02
+	var on := r > 0.02 and rain_enabled
 	rain_fx.emitting = on
 	splash_fx.emitting = on
 	jet_fx.emitting = on
@@ -542,7 +565,7 @@ func _update_sim(delta: float) -> void:
 		if hnew:
 			_apply_height_texture(hb, horg)
 	_sim_timer -= delta
-	if _sim_timer <= 0.0 and _sim_task < 0 and _spawn_ready:
+	if _sim_timer <= 0.0 and _sim_task < 0 and _spawn_ready and sim_enabled:
 		_sim_timer = SIM_INTERVAL
 		var rates := _sim_rates()
 		var c := Vector2(player.position.x, player.position.z)
@@ -556,7 +579,7 @@ func _sim_work(center: Vector2, rain_rate: float, evap: float, steps: int) -> vo
 		_sim_center = center
 		recentred = true
 	for i in range(steps):
-		sim.step(0.25, rain_rate, evap)
+		sim.step(SIM_DT, rain_rate, evap)
 	var bytes := sim.encode().duplicate()
 	var st := {"volume": sim.total_volume(), "ledger": sim.ledger_error(), "ms": (Time.get_ticks_usec() - t0) / 1000.0}
 	var hb := sim.height_bytes() if recentred else PackedByteArray()
@@ -604,7 +627,18 @@ func warm_sim(seconds: float) -> void:
 
 # ---------------------------------------------------------------- HUD
 
+func sim_tick_ms() -> float:
+	return float(_sim_stats["ms"])
+
+func toggle_benchmark() -> void:
+	if bench.label.visible:
+		bench.stop()
+	else:
+		debug_hud = false
+		bench.start()
+
 func _update_hud(delta: float) -> void:
+	hud.visible = bench == null or not bench.label.visible
 	_hud_timer -= delta
 	if _hud_timer > 0.0:
 		return
@@ -615,7 +649,8 @@ func _update_hud(delta: float) -> void:
 		weather.state, weather.rain * 100.0, weather.wind_speed, weather.temperature]
 	if debug_hud:
 		var st: Dictionary = _sim_stats
-		t += "\nframe %.1f ms (physics %.1f)  draws %d  tris %dk  mem %d MB" % [
+		t += "\navg %.0f ms  worst %.0f ms (physics %.1f)  draws %d  tris %dk  mem %d MB" % [
+			1000.0 / maxf(f, 1.0),
 			Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0,
 			Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0,
 			int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
@@ -707,9 +742,11 @@ func _request(key: Vector2i, opts: Dictionary) -> void:
 	_task_ids.append(id)
 
 func _work(key: Vector2i, opts: Dictionary, gen: int, cells: int) -> void:
+	var t0 := Time.get_ticks_usec()
 	var data := terrain.build_chunk_data(key.x, key.y, CHUNK_SIZE, cells, opts)
+	var ms := (Time.get_ticks_usec() - t0) / 1000.0
 	_mutex.lock()
-	_results.append({"key": key, "gen": gen, "data": data})
+	_results.append({"key": key, "gen": gen, "data": data, "ms": ms})
 	_mutex.unlock()
 
 func _integrate_results() -> void:
@@ -724,6 +761,8 @@ func _integrate_results() -> void:
 		if res == null:
 			break
 		var key: Vector2i = res["key"]
+		chunk_count_built += 1
+		chunk_ms_avg += (float(res["ms"]) - chunk_ms_avg) / chunk_count_built
 		_pending.erase(key)
 		_stream_timer = 1.0          # keep the request pipeline full
 		if res["gen"] != _generation:

@@ -233,6 +233,11 @@ func _finish_setup() -> void:
 static func _db(v: float) -> float:
 	return -80.0 if v <= 0.0005 else clampf(linear_to_db(v), -80.0, 6.0)
 
+func set_paused(paused: bool) -> void:
+	for c in get_children():
+		if c is AudioStreamPlayer:
+			c.stream_paused = paused
+
 ## Called every frame by main.
 func update(dt: float, w: Weather, daylight: float) -> void:
 	if not _ready_flag:

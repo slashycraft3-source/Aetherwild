@@ -44,6 +44,9 @@ Godot 4.4.1 (GDScript, Mobile/Vulkan renderer). See `docs/DECISION_REPORT.md` fo
 - Consequence you can see: grass slopes absorb moderate rain; **rock, sand-to-clay lowlands and saturated ground run off first**, and heavy storms form puddles and rivulets.
 - **Not real**: no calibration against any real catchment or gauge data; 3 m cells (small streams unresolved); local window (water leaving it is gone); no erosion, sediment, groundwater flow, snow; no convective acceleration (wrong for hydraulic jumps); a positivity/CFL safety limiter clips fluxes on steep terrain (about 0.02 % of face updates in the 800-step test run, none in the plane test).
 
+## Finding the lag: on-device benchmark
+Tap the gauge button (F7 on desktop), do not touch the screen for about a minute, then screenshot the table. It measures average and worst frame time with one feature switched off at a time (water sim, rain, sound, sky, ground shader, vegetation, sea, resolution, all 3D). Phone readings so far (debug build, 2400x1080, rain): Medium 17 fps, Low 19-20 fps; cause not yet identified. The APK is now a **release** export (faster scripts), signed with a throw-away key: uninstall the old app before installing.
+
 ## NOT verified / known issues
 - **No frame-time, memory or thermal measurements on a phone.** Preset numbers are guesses; the governor is untested on a device.
 - Water simulation: see the hydrology section. Phone cost of the 6-10 ms (desktop) step is unmeasured; the window re-computes terrain on re-centring on the worker thread.
@@ -58,6 +61,6 @@ Godot 4.4.1 (GDScript, Mobile/Vulkan renderer). See `docs/DECISION_REPORT.md` fo
 ## Build the APK (cloud)
 1. Create a GitHub repo and push this folder to `main`.
 2. Actions → "Android debug APK" → Run workflow.
-3. Download `ProjectEarth-debug-apk` and install it on the phone.
+3. Download `ProjectEarth-apk` and install it on the phone.
 
 Permissions: none requested (INTERNET is enabled only when the AI dialogue milestone needs it).

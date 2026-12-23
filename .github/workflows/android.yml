@@ -1,4 +1,4 @@
-name: Android debug APK
+name: Android APK
 on:
   workflow_dispatch:
   push:
@@ -70,9 +70,13 @@ jobs:
         run: |
           godot --headless --import || true
           mkdir -p build
-          godot --headless --export-debug "Android" build/ProjectEarth-debug.apk
+          # Release template (much faster scripts than debug), signed with the throw-away key generated above.
+          export GODOT_ANDROID_KEYSTORE_RELEASE_PATH="$PWD/debug.keystore"
+          export GODOT_ANDROID_KEYSTORE_RELEASE_USER=androiddebugkey
+          export GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD=android
+          godot --headless --export-release "Android" build/ProjectEarth.apk
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ProjectEarth-debug-apk
-          path: build/ProjectEarth-debug.apk
+          name: ProjectEarth-apk
+          path: build/ProjectEarth.apk
