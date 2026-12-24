@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Game" parent="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen">
+        <!-- Draw under the camera cutout instead of leaving a black bar. -->
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+    </style>
+</resources>

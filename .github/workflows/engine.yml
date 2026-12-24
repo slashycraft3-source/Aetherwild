@@ -1,0 +1,32 @@
+name: Rust engine APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['engine/**', '.github/workflows/engine.yml']
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: ''
+      - name: Install Android build components
+        run: sdkmanager "platform-tools" "build-tools;34.0.0" "platforms;android-34" "ndk;28.1.13356709"
+      - name: Rust
+        run: rustup target add aarch64-linux-android
+      - name: Test
+        working-directory: engine
+        run: cargo test --release
+      - name: Build APK
+        run: engine/android/build_apk.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AetherEngine-apk
+          path: engine/target/apk/AetherEngine.apk

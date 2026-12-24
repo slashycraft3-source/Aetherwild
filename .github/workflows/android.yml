@@ -3,6 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
+    paths-ignore: ['engine/**', '.github/workflows/engine.yml']
 
 env:
   GODOT_VERSION: "4.4.1"
