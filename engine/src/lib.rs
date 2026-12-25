@@ -1,7 +1,7 @@
 //! Aether: a small frame-rate-first engine for Project Earth (wgpu + winit).
 pub mod game;
 pub mod hud;
-pub mod props;
+pub mod assets;
 pub mod render;
 pub mod terrain;
 pub mod world;

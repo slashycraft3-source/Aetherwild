@@ -22,6 +22,35 @@ fn shot(path: &str) {
     if let Ok(y) = std::env::var("YAW") {
         game.yaw = y.parse().unwrap_or(0.0);
     }
+    // VIEW=forest|shore|hills moves the camera to the nearest such place
+    if let Ok(want) = std::env::var("VIEW") {
+        use aether::terrain::WATER;
+        let t = game.terrain;
+        'search: for i in 0..40_000 {
+            let (a, d) = (i as f32 * 2.4, (i as f32).sqrt() * 6.0);
+            let (x, z) = (a.cos() * d, a.sin() * d);
+            let h = t.height(x, z);
+            let found = match want.as_str() {
+                "forest" => t.forest(x, z) > 0.22 && h > WATER + 3.0 && h < 22.0,
+                "shore" => (WATER + 0.3..WATER + 1.0).contains(&h),
+                _ => h > 45.0,
+            };
+            if found {
+                game.pos = glam::Vec3::new(x, h.max(WATER) + 1.7, z);
+                if want == "shore" {
+                    // face the deepest direction
+                    let depth = |k: usize| {
+                        let y = k as f32 * std::f32::consts::TAU / 32.0;
+                        let dir = glam::Vec2::new(-y.sin(), -y.cos());
+                        (1..12).map(|s| WATER - t.height(x + dir.x * s as f32 * 5.0, z + dir.y * s as f32 * 5.0)).sum::<f32>()
+                    };
+                    let best = (0..32).max_by(|&a, &b| depth(a).total_cmp(&depth(b))).unwrap_or(0);
+                    game.yaw = best as f32 * std::f32::consts::TAU / 32.0;
+                }
+                break 'search;
+            }
+        }
+    }
     let instance = wgpu::Instance::new(&Default::default());
     let (mut r, adapter) = pollster::block_on(Renderer::new(&instance, None)).expect("renderer");
     println!("adapter: {}", adapter.get_info().name);

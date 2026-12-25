@@ -5,6 +5,8 @@ use glam::{Vec2, Vec3};
 
 pub const CHUNK: f32 = 64.0;
 pub const WATER: f32 = 2.0;
+/// Direction to the sun (afternoon), used for baked shadows and by the shaders.
+pub const SUN: Vec3 = Vec3::new(0.62, 0.56, 0.40);
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable, Debug, PartialEq)]
@@ -12,6 +14,7 @@ pub struct Vertex {
     pub pos: [f32; 3],
     pub normal: [f32; 3],
     pub color: [u8; 4],
+    pub uv: [f32; 2],
 }
 
 #[repr(C)]
@@ -31,7 +34,11 @@ pub struct ChunkData {
     pub indices: Vec<u32>,
     pub oaks: Vec<Instance>,
     pub pines: Vec<Instance>,
-    pub rocks: Vec<Instance>,
+    /// two rock shapes
+    pub rocks: [Vec<Instance>; 2],
+    pub grass: Vec<Instance>,
+    pub water: Vec<Vertex>,
+    pub water_indices: Vec<u32>,
     pub min_y: f32,
     pub max_y: f32,
 }
@@ -76,6 +83,9 @@ fn smooth(a: f32, b: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// Size of one tree/rock placement cell.
+const CELL: f32 = 6.0;
+
 #[derive(Clone, Copy)]
 pub struct Terrain {
     pub seed: u32,
@@ -101,26 +111,103 @@ impl Terrain {
         fbm(Vec2::new(x, z) / 120.0, self.seed + 51, 3)
     }
 
-    fn color(&self, x: f32, z: f32, h: f32, n: Vec3) -> [u8; 4] {
-        let v = fbm(Vec2::new(x, z) / 23.0, self.seed + 71, 3);
-        let slope = 1.0 - n.y;
-        let mut c = Vec3::new(0.16, 0.30, 0.08).lerp(Vec3::new(0.36, 0.38, 0.14), smooth(-0.25, 0.35, v));
-        c = c.lerp(Vec3::new(0.52, 0.45, 0.31), 1.0 - smooth(WATER + 0.6, WATER + 1.8, h));
-        c = c.lerp(Vec3::new(0.34, 0.32, 0.30), smooth(0.18, 0.34, slope));
-        c = c.lerp(Vec3::new(0.90, 0.92, 0.96), smooth(52.0, 62.0, h + v * 9.0) * (1.0 - smooth(0.4, 0.6, slope)));
-        c *= 0.92 + 0.16 * rand01((x * 2.0) as i32, (z * 2.0) as i32, self.seed + 5);
-        [(c.x * 255.0).clamp(0.0, 255.0) as u8, (c.y * 255.0).clamp(0.0, 255.0) as u8, (c.z * 255.0).clamp(0.0, 255.0) as u8, 255]
+    /// Share of direct sunlight reaching a point: hills between it and the sun cast shadows.
+    pub fn sunlight(&self, x: f32, z: f32, h: f32) -> f32 {
+        let sun = SUN.normalize();
+        let mut block = -10.0f32;
+        for t in [4.0, 9.0, 16.0, 26.0, 40.0, 60.0, 90.0, 130.0] {
+            block = block.max(self.height(x + sun.x * t, z + sun.z * t) - (h + sun.y * t));
+        }
+        1.0 - smooth(-1.5, 2.5, block)
     }
 
-    /// lod 0 = 32 cells + props, 1 = 16 cells + trees, 2 = 8 cells, terrain only.
+    /// The tree or rock of one placement cell. Returns (kind: 0 oak, 1 pine, 2/3 rock, instance).
+    fn prop_at(&self, gx: i32, gz: i32) -> Option<(usize, Instance)> {
+        let x = (gx as f32 + rand01(gx, gz, self.seed + 101) * 0.8) * CELL;
+        let z = (gz as f32 + rand01(gx, gz, self.seed + 102) * 0.8) * CELL;
+        let roll = rand01(gx, gz, self.seed + 103);
+        let wooded = roll < smooth(-0.05, 0.3, self.forest(x, z)) * 0.8 + 0.01;
+        if !wooded && roll <= 0.975 {
+            return None;
+        }
+        let h = self.height(x, z);
+        if h < WATER + 1.0 || self.normal(x, z, 1.0).y < 0.82 {
+            return None;
+        }
+        let kind = if wooded {
+            if h >= 46.0 {
+                return None;
+            }
+            usize::from(h > 24.0 || rand01(gx, gz, self.seed + 107) < 0.25)
+        } else {
+            2 + (hash2(gx, gz, self.seed + 108) & 1) as usize
+        };
+        let sc = 0.7 + 0.7 * rand01(gx, gz, self.seed + 106);
+        let inst = Instance {
+            pos_scale: [x, h - 0.15, z, sc],
+            yaw_tint: [rand01(gx, gz, self.seed + 104) * std::f32::consts::TAU, 0.85 + 0.3 * rand01(gx, gz, self.seed + 105)],
+        };
+        Some((kind, inst))
+    }
+
+    /// Ground description for the shader: rock, sand and snow amounts, then sunlight.
+    fn ground(&self, h: f32, x: f32, z: f32, n: Vec3, light: f32) -> [u8; 4] {
+        let v = fbm(Vec2::new(x, z) / 23.0, self.seed + 71, 3);
+        let slope = 1.0 - n.y;
+        let rock = smooth(0.14, 0.30, slope + v * 0.08);
+        let sand = 1.0 - smooth(WATER + 0.4, WATER + 1.6, h + v * 0.8);
+        let snow = smooth(52.0, 62.0, h + v * 9.0) * (1.0 - smooth(0.4, 0.6, slope));
+        [rock, sand, snow, light].map(|c| (c.clamp(0.0, 1.0) * 255.0) as u8)
+    }
+
+    /// Macro colour variation across the landscape, -1 (lush) to 1 (dry).
+    fn dryness(&self, x: f32, z: f32) -> f32 {
+        (fbm(Vec2::new(x, z) / 85.0, self.seed + 73, 3) * 2.5).clamp(-1.0, 1.0)
+    }
+
+    /// lod 0 = 32 cells, grass, trees, rocks; 1 = 16 cells and trees; 2 = 8 cells and trees.
     /// Vertices are in world space. A downward skirt hides cracks between neighbouring detail levels.
     pub fn build_chunk(&self, cx: i32, cz: i32, lod: u8) -> ChunkData {
         let cells: usize = match lod { 0 => 32, 1 => 16, _ => 8 };
         let step = CHUNK / cells as f32;
         let (ox, oz) = (cx as f32 * CHUNK, cz as f32 * CHUNK);
         let n = cells + 1;
-        let mut vertices = Vec::with_capacity(n * n + 4 * n);
+        let sun = SUN.normalize();
+        let mut data = ChunkData { cx, cz, lod, vertices: Vec::with_capacity(n * n + 4 * n), indices: vec![], oaks: vec![], pines: vec![], rocks: [vec![], vec![]], grass: vec![], water: vec![], water_indices: vec![], min_y: 0.0, max_y: 0.0 };
+
+        // trees and rocks, including neighbours whose shadows reach into this chunk
+        const MARGIN: f32 = 14.0;
+        let mut shade = Vec::new();
+        for gz in ((oz - MARGIN) / CELL).floor() as i32..=((oz + CHUNK + MARGIN) / CELL).ceil() as i32 {
+            for gx in ((ox - MARGIN) / CELL).floor() as i32..=((ox + CHUNK + MARGIN) / CELL).ceil() as i32 {
+                let Some((kind, inst)) = self.prop_at(gx, gz) else { continue };
+                let [x, _, z, sc] = inst.pos_scale;
+                if kind < 2 {
+                    // canopy shadow lands away from the sun
+                    let off = Vec2::new(sun.x, sun.z) / sun.y * 4.5 * sc;
+                    shade.push((Vec2::new(x, z) - off, if kind == 0 { 3.4 * sc } else { 2.6 * sc }, 0.7));
+                    shade.push((Vec2::new(x, z), 1.8 * sc, 0.45));
+                }
+                // same placement at every level, so trees do not move when a chunk changes level
+                let inside = |v: f32, o: f32| (v / CHUNK).floor() == (o / CHUNK).floor();
+                if !inside(x, ox) || !inside(z, oz) {
+                    continue;
+                }
+                let h = inst.pos_scale[1];
+                let mut lit = inst;
+                lit.yaw_tint[1] *= 0.55 + 0.45 * self.sunlight(x, z, h + 4.0);
+                match kind {
+                    0 => data.oaks.push(lit),
+                    1 => data.pines.push(lit),
+                    _ if lod == 0 => data.rocks[kind - 2].push(lit),
+                    _ => {}
+                }
+            }
+        }
+
         let (mut min_y, mut max_y) = (f32::MAX, f32::MIN);
+        let mut heights = Vec::with_capacity(n * n);
+        let mut light = Vec::with_capacity(n * n);
         for j in 0..n {
             for i in 0..n {
                 let (x, z) = (ox + i as f32 * step, oz + j as f32 * step);
@@ -128,15 +215,25 @@ impl Terrain {
                 let nrm = self.normal(x, z, 1.0);
                 min_y = min_y.min(h);
                 max_y = max_y.max(h);
-                vertices.push(Vertex { pos: [x, h, z], normal: nrm.to_array(), color: self.color(x, z, h, nrm) });
+                let mut lit = self.sunlight(x, z, h);
+                if lod < 2 {
+                    for &(c, r, dark) in &shade {
+                        let d = c.distance(Vec2::new(x, z));
+                        if d < r * 1.3 {
+                            lit *= 1.0 - dark * (1.0 - smooth(r * 0.5, r * 1.3, d));
+                        }
+                    }
+                }
+                heights.push(h);
+                light.push(lit);
+                data.vertices.push(Vertex { pos: [x, h, z], normal: nrm.to_array(), color: self.ground(h, x, z, nrm, lit), uv: [self.dryness(x, z), 0.0] });
             }
         }
-        let mut indices = Vec::with_capacity(cells * cells * 6 + cells * 24);
         for j in 0..cells {
             for i in 0..cells {
                 let a = (j * n + i) as u32;
                 let (b, c, d) = (a + 1, a + n as u32, a + n as u32 + 1);
-                indices.extend_from_slice(&[a, c, b, b, c, d]);
+                data.indices.extend_from_slice(&[a, c, b, b, c, d]);
             }
         }
         // skirts (drawn double-sided by the terrain pipeline)
@@ -148,56 +245,80 @@ impl Terrain {
             Box::new(move |i| i * n + n - 1),
         ];
         for edge in &edges {
-            let base = vertices.len() as u32;
+            let base = data.vertices.len() as u32;
             for i in 0..n {
-                let mut v = vertices[edge(i)];
+                let mut v = data.vertices[edge(i)];
                 v.pos[1] -= drop;
-                vertices.push(v);
+                data.vertices.push(v);
             }
             for i in 0..cells {
                 let (a, b) = (edge(i) as u32, edge(i + 1) as u32);
                 let (c, d) = (base + i as u32, base + i as u32 + 1);
-                indices.extend_from_slice(&[a, c, b, b, c, d]);
+                data.indices.extend_from_slice(&[a, c, b, b, c, d]);
             }
         }
-        let mut data = ChunkData { cx, cz, lod, vertices, indices, oaks: vec![], pines: vec![], rocks: vec![], min_y: min_y - drop, max_y: max_y + 14.0 };
-        if lod < 2 {
-            self.scatter(&mut data);
+        data.min_y = min_y - drop;
+        data.max_y = max_y + 14.0;
+        if min_y < WATER {
+            self.water(&mut data);
+        }
+        if lod == 0 {
+            self.grass(&mut data, &heights, &light, n, step);
         }
         data
     }
 
-    /// Jittered grid placement, identical at every detail level so trees do not move when the chunk changes level.
-    fn scatter(&self, d: &mut ChunkData) {
-        const CELL: f32 = 6.0;
+    /// Water surface of one chunk; each vertex carries the depth below it.
+    fn water(&self, d: &mut ChunkData) {
+        const CELLS: usize = 16;
+        let step = CHUNK / CELLS as f32;
+        let n = CELLS + 1;
+        for j in 0..n {
+            for i in 0..n {
+                let (x, z) = (d.cx as f32 * CHUNK + i as f32 * step, d.cz as f32 * CHUNK + j as f32 * step);
+                d.water.push(Vertex { pos: [x, WATER, z], normal: [0.0, 1.0, 0.0], color: [0; 4], uv: [WATER - self.height(x, z), 0.0] });
+            }
+        }
+        for j in 0..CELLS {
+            for i in 0..CELLS {
+                let a = j * n + i;
+                let corners = [a, a + 1, a + n, a + n + 1];
+                if corners.iter().any(|&c| d.water[c].uv[0] > -0.3) {
+                    let [a, b, c, e] = corners.map(|c| c as u32);
+                    d.water_indices.extend_from_slice(&[a, c, b, b, c, e]);
+                }
+            }
+        }
+    }
+
+    fn grass(&self, d: &mut ChunkData, heights: &[f32], light: &[f32], n: usize, step: f32) {
+        const SPACING: f32 = 1.25;
         let (ox, oz) = (d.cx as f32 * CHUNK, d.cz as f32 * CHUNK);
-        let first_x = (ox / CELL).ceil() as i32;
-        let first_z = (oz / CELL).ceil() as i32;
-        let last_x = ((ox + CHUNK) / CELL).ceil() as i32;
-        let last_z = ((oz + CHUNK) / CELL).ceil() as i32;
-        for gz in first_z..last_z {
-            for gx in first_x..last_x {
-                let x = (gx as f32 + rand01(gx, gz, self.seed + 101) * 0.8) * CELL;
-                let z = (gz as f32 + rand01(gx, gz, self.seed + 102) * 0.8) * CELL;
-                let h = self.height(x, z);
-                if h < WATER + 1.0 || self.normal(x, z, 1.0).y < 0.82 {
+        let count = (CHUNK / SPACING) as i32;
+        let base_x = d.cx * count;
+        let base_z = d.cz * count;
+        for j in 0..count {
+            for i in 0..count {
+                let (kx, kz) = (base_x + i, base_z + j);
+                let lx = (i as f32 + rand01(kx, kz, self.seed + 201)) * SPACING;
+                let lz = (j as f32 + rand01(kx, kz, self.seed + 202)) * SPACING;
+                // height and light from the chunk grid, on the same triangles the ground is drawn with
+                let (fx, fz) = (lx / step, lz / step);
+                let (ix, iz) = ((fx as usize).min(n - 2), (fz as usize).min(n - 2));
+                let (u, v) = (fx - ix as f32, fz - iz as f32);
+                let at = |g: &[f32]| {
+                    let (a, b, c, e) = (g[iz * n + ix], g[iz * n + ix + 1], g[(iz + 1) * n + ix], g[(iz + 1) * n + ix + 1]);
+                    if u + v <= 1.0 { a + (b - a) * u + (c - a) * v } else { e + (c - e) * (1.0 - u) + (b - e) * (1.0 - v) }
+                };
+                let h = at(heights);
+                if !(WATER + 1.1..46.0).contains(&h) || self.normal(ox + lx, oz + lz, 1.0).y < 0.86 {
                     continue;
                 }
-                let roll = rand01(gx, gz, self.seed + 103);
-                let inst = |scale: f32| Instance {
-                    pos_scale: [x, h - 0.15, z, scale],
-                    yaw_tint: [rand01(gx, gz, self.seed + 104) * std::f32::consts::TAU, 0.85 + 0.3 * rand01(gx, gz, self.seed + 105)],
-                };
-                let sc = 0.7 + 0.7 * rand01(gx, gz, self.seed + 106);
-                if h < 46.0 && roll < smooth(-0.05, 0.3, self.forest(x, z)) * 0.8 + 0.01 {
-                    if h > 24.0 || rand01(gx, gz, self.seed + 107) < 0.25 {
-                        d.pines.push(inst(sc));
-                    } else {
-                        d.oaks.push(inst(sc));
-                    }
-                } else if d.lod == 0 && roll > 0.975 {
-                    d.rocks.push(inst(sc));
-                }
+                let scale = 0.4 + 0.45 * rand01(kx, kz, self.seed + 203) * rand01(kx, kz, self.seed + 204) + 0.2 * rand01(kx, kz, self.seed + 205);
+                d.grass.push(Instance {
+                    pos_scale: [ox + lx, h - 0.05, oz + lz, scale],
+                    yaw_tint: [rand01(kx, kz, self.seed + 206) * std::f32::consts::TAU, (0.72 + 0.33 * at(light)) * (0.9 + 0.2 * rand01(kx, kz, self.seed + 207))],
+                });
             }
         }
     }

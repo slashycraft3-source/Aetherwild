@@ -1,7 +1,7 @@
 //! wgpu renderer. 3D is drawn at an internal resolution and upscaled; the HUD is drawn at native resolution.
 use crate::hud::{Hud, HudVertex};
-use crate::props::{self, Mesh};
-use crate::terrain::{ChunkData, Instance, Vertex, CHUNK};
+use crate::assets::{self, Mesh, Model, TEX};
+use crate::terrain::{ChunkData, Instance, Vertex, CHUNK, SUN, WATER};
 use crate::world::Frustum;
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
@@ -27,12 +27,15 @@ struct GpuMesh {
 
 struct GpuChunk {
     mesh: GpuMesh,
-    lod: u8,
+    water: Option<GpuMesh>,
     min: Vec3,
     max: Vec3,
-    /// oak, pine, rock
-    inst: [Option<(wgpu::Buffer, u32)>; 3],
+    /// oak, pine, rock a, rock b, grass
+    inst: [Option<(wgpu::Buffer, u32)>; 5],
 }
+
+/// [solid, cut-out]
+type GpuModel = [Option<GpuMesh>; 2];
 
 #[derive(Default, Clone, Copy)]
 pub struct FrameInfo {
@@ -48,7 +51,8 @@ pub struct Renderer {
     globals: wgpu::Buffer,
     globals_bg: wgpu::BindGroup,
     terrain_pl: wgpu::RenderPipeline,
-    prop_pl: wgpu::RenderPipeline,
+    /// [solid, cut-out]
+    prop_pl: [wgpu::RenderPipeline; 2],
     water_pl: wgpu::RenderPipeline,
     sky_pl: wgpu::RenderPipeline,
     blit_pl: wgpu::RenderPipeline,
@@ -59,13 +63,46 @@ pub struct Renderer {
     hud_bg: wgpu::BindGroup,
     hud_vb: wgpu::Buffer,
     target: Option<(u32, u32, wgpu::TextureView, wgpu::TextureView, wgpu::BindGroup)>,
-    /// [kind][near=0 / far=1]
-    props: [[GpuMesh; 2]; 3],
+    /// [kind][near, middle, far]
+    models: Vec<[GpuModel; 3]>,
     chunks: HashMap<(i32, i32), GpuChunk>,
 }
 
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth24Plus;
 const HUD_MAX: u64 = 120_000;
+/// Metres: full tree models inside the first distance, lighter ones to the second, flat pictures beyond.
+const NEAR_TREES: f32 = 40.0;
+const MID_TREES: f32 = 120.0;
+const GRASS_RANGE: f32 = 55.0;
+const GRASS: usize = 4;
+
+fn upload_textures(device: &wgpu::Device, queue: &wgpu::Queue, layers: &[Vec<u8>]) -> wgpu::TextureView {
+    let levels = TEX.ilog2() + 1;
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d { width: TEX, height: TEX, depth_or_array_layers: layers.len() as u32 },
+        mip_level_count: levels,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    use assets::layer::*;
+    for (i, data) in layers.iter().enumerate() {
+        let cutout = [LEAF, NEEDLES, GRASS, OAK_FAR, PINE_FAR].contains(&(i as u8));
+        for (level, mip) in assets::mips(data, cutout).iter().enumerate() {
+            let size = TEX >> level;
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: level as u32, origin: wgpu::Origin3d { x: 0, y: 0, z: i as u32 }, aspect: wgpu::TextureAspect::All },
+                mip,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(size * 4), rows_per_image: Some(size) },
+                wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 },
+            );
+        }
+    }
+    texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() })
+}
 
 fn upload(device: &wgpu::Device, v: &[Vertex], i: &[u32]) -> GpuMesh {
     GpuMesh {
@@ -98,14 +135,31 @@ impl Renderer {
         let blit = device.create_shader_module(wgpu::include_wgsl!("blit.wgsl"));
         let hud_shader = device.create_shader_module(wgpu::include_wgsl!("hud.wgsl"));
 
-        let uniform_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let uniform_entry = wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::VERTEX_FRAGMENT, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, count: None };
+        let uniform_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &[uniform_entry] });
+        let world_bg_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None,
-            entries: &[wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::VERTEX_FRAGMENT, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, count: None }],
+            entries: &[
+                uniform_entry,
+                wgpu::BindGroupLayoutEntry { binding: 1, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false }, count: None },
+                wgpu::BindGroupLayoutEntry { binding: 2, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
+            ],
         });
         let uniform = |size: u64| device.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let bind = |b: &wgpu::Buffer| device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &uniform_layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: b.as_entire_binding() }] });
         let globals = uniform(std::mem::size_of::<Globals>() as u64);
-        let globals_bg = bind(&globals);
+        let loaded = assets::load();
+        let textures = upload_textures(&device, &queue, &loaded.textures);
+        let tex_sampler = device.create_sampler(&wgpu::SamplerDescriptor { address_mode_u: wgpu::AddressMode::Repeat, address_mode_v: wgpu::AddressMode::Repeat, mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, mipmap_filter: wgpu::FilterMode::Linear, anisotropy_clamp: 4, ..Default::default() });
+        let globals_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &world_bg_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&textures) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&tex_sampler) },
+            ],
+        });
         let hud_buf = uniform(16);
         let hud_bg = bind(&hud_buf);
 
@@ -119,10 +173,11 @@ impl Renderer {
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
 
         let layout_of = |l: &wgpu::BindGroupLayout| device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[l], push_constant_ranges: &[] });
-        let world_layout = layout_of(&uniform_layout);
+        let world_layout = layout_of(&world_bg_layout);
+        let hud_layout = layout_of(&uniform_layout);
         let blit_pl_layout = layout_of(&blit_layout);
 
-        let vertex_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Unorm8x4];
+        let vertex_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Unorm8x4, 5 => Float32x2];
         let inst_attrs = wgpu::vertex_attr_array![3 => Float32x4, 4 => Float32x2];
         let hud_attrs = wgpu::vertex_attr_array![0 => Float32x2, 1 => Unorm8x4];
         let vlayout = wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<Vertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &vertex_attrs };
@@ -143,18 +198,23 @@ impl Renderer {
             })
         };
         let less = Some((true, wgpu::CompareFunction::Less));
-        let terrain_pl = pipeline(&shader, &world_layout, "vs_terrain", "fs_color", std::slice::from_ref(&vlayout), less, None, None);
-        let prop_pl = pipeline(&shader, &world_layout, "vs_prop", "fs_color", &[vlayout.clone(), ilayout], less, Some(wgpu::Face::Back), None);
-        let water_pl = pipeline(&shader, &world_layout, "vs_water", "fs_water", &[], less, None, None);
+        let terrain_pl = pipeline(&shader, &world_layout, "vs_terrain", "fs_terrain", std::slice::from_ref(&vlayout), less, None, None);
+        let props_in = [vlayout.clone(), ilayout];
+        let prop_pl = [
+            pipeline(&shader, &world_layout, "vs_prop", "fs_solid", &props_in, less, Some(wgpu::Face::Back), None),
+            pipeline(&shader, &world_layout, "vs_prop", "fs_cutout", &props_in, less, None, None),
+        ];
+        let water_pl = pipeline(&shader, &world_layout, "vs_water", "fs_water", std::slice::from_ref(&vlayout), Some((false, wgpu::CompareFunction::Less)), None, Some(wgpu::BlendState::ALPHA_BLENDING));
         let sky_pl = pipeline(&shader, &world_layout, "vs_sky", "fs_sky", &[], Some((false, wgpu::CompareFunction::LessEqual)), None, None);
         let blit_pl = pipeline(&blit, &blit_pl_layout, "vs", "fs", &[], None, None, None);
-        let hud_pl = pipeline(&hud_shader, &world_layout, "vs", "fs", &[hlayout], None, None, Some(wgpu::BlendState::ALPHA_BLENDING));
+        let hud_pl = pipeline(&hud_shader, &hud_layout, "vs", "fs", &[hlayout], None, None, Some(wgpu::BlendState::ALPHA_BLENDING));
 
-        let make = |m: Mesh| upload(&device, &m.vertices, &m.indices);
-        let props = [[make(props::oak(true)), make(props::oak(false))], [make(props::pine(true)), make(props::pine(false))], [make(props::rock()), make(props::rock())]];
+        let make = |m: &Mesh| (!m.indices.is_empty()).then(|| upload(&device, &m.vertices, &m.indices));
+        let model = |m: &Model| [make(&m.solid), make(&m.cutout)];
+        let models = loaded.models.iter().map(|k| [model(&k[0]), model(&k[1]), model(&k[2])]).collect();
         let hud_vb = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: HUD_MAX * std::mem::size_of::<HudVertex>() as u64, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
 
-        Ok((Self { device, queue, format, globals, globals_bg, terrain_pl, prop_pl, water_pl, sky_pl, blit_pl, blit_layout, sampler, hud_pl, hud_buf, hud_bg, hud_vb, target: None, props, chunks: HashMap::new() }, adapter))
+        Ok((Self { device, queue, format, globals, globals_bg, terrain_pl, prop_pl, water_pl, sky_pl, blit_pl, blit_layout, sampler, hud_pl, hud_buf, hud_bg, hud_vb, target: None, models, chunks: HashMap::new() }, adapter))
     }
 
     pub fn add_chunk(&mut self, c: ChunkData) {
@@ -164,10 +224,10 @@ impl Renderer {
         let (x, z) = (c.cx as f32 * CHUNK, c.cz as f32 * CHUNK);
         let gpu = GpuChunk {
             mesh: upload(&self.device, &c.vertices, &c.indices),
-            lod: c.lod,
+            water: (!c.water_indices.is_empty()).then(|| upload(&self.device, &c.water, &c.water_indices)),
             min: Vec3::new(x - 3.0, c.min_y, z - 3.0),
-            max: Vec3::new(x + CHUNK + 3.0, c.max_y, z + CHUNK + 3.0),
-            inst: [inst(&c.oaks), inst(&c.pines), inst(&c.rocks)],
+            max: Vec3::new(x + CHUNK + 3.0, c.max_y.max(WATER + 1.0), z + CHUNK + 3.0),
+            inst: [inst(&c.oaks), inst(&c.pines), inst(&c.rocks[0]), inst(&c.rocks[1]), inst(&c.grass)],
         };
         self.chunks.insert((c.cx, c.cz), gpu);
     }
@@ -200,14 +260,14 @@ impl Renderer {
     pub fn render(&mut self, view: &wgpu::TextureView, w: u32, h: u32, scale: f32, view_proj: Mat4, eye: Vec3, time: f32, hud: &Hud) -> FrameInfo {
         let (iw, ih) = (((w as f32 * scale) as u32).max(1), ((h as f32 * scale) as u32).max(1));
         self.ensure_target(iw, ih);
-        let sun = Vec3::new(0.45, 0.72, 0.35).normalize();
+        let sun = SUN.normalize();
         let globals = Globals {
             view_proj: view_proj.to_cols_array_2d(),
             inv_view_proj: view_proj.inverse().to_cols_array_2d(),
             cam: [eye.x, eye.y, eye.z, time],
-            sun: [sun.x, sun.y, sun.z, 0.0017],
-            sky_top: [0.24, 0.46, 0.84, 1.0],
-            sky_hor: [0.66, 0.77, 0.89, 1.0],
+            sun: [sun.x, sun.y, sun.z, 0.0021],
+            sky_top: [0.22, 0.42, 0.74, 1.0],
+            sky_hor: [0.68, 0.76, 0.84, 1.0],
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         self.queue.write_buffer(&self.hud_buf, 0, bytemuck::cast_slice(&[w as f32, h as f32, 0.0, 0.0]));
@@ -239,23 +299,41 @@ impl Renderer {
                 info.draws += 1;
                 info.triangles += c.mesh.count as u64 / 3;
             }
-            pass.set_pipeline(&self.prop_pl);
-            for c in &visible {
-                for (kind, inst) in c.inst.iter().enumerate() {
-                    let Some((buf, n)) = inst else { continue };
-                    let mesh = &self.props[kind][usize::from(c.lod > 0)];
-                    pass.set_vertex_buffer(0, mesh.vb.slice(..));
-                    pass.set_vertex_buffer(1, buf.slice(..));
-                    pass.set_index_buffer(mesh.ib.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..mesh.count, 0, 0..*n);
-                    info.draws += 1;
-                    info.triangles += (mesh.count as u64 / 3) * *n as u64;
+            for (part, pipeline) in self.prop_pl.iter().enumerate() {
+                pass.set_pipeline(pipeline);
+                for c in &visible {
+                    // distance over the ground from the eye to the chunk
+                    let dx = (c.min.x - eye.x).max(eye.x - c.max.x).max(0.0);
+                    let dz = (c.min.z - eye.z).max(eye.z - c.max.z).max(0.0);
+                    let dist = (dx * dx + dz * dz).sqrt();
+                    let detail = if dist < NEAR_TREES { 0 } else if dist < MID_TREES { 1 } else { 2 };
+                    for (kind, inst) in c.inst.iter().enumerate() {
+                        let Some((buf, n)) = inst else { continue };
+                        if kind == GRASS && dist > GRASS_RANGE {
+                            continue;
+                        }
+                        let Some(mesh) = &self.models[kind][detail][part] else { continue };
+                        pass.set_vertex_buffer(0, mesh.vb.slice(..));
+                        pass.set_vertex_buffer(1, buf.slice(..));
+                        pass.set_index_buffer(mesh.ib.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(0..mesh.count, 0, 0..*n);
+                        info.draws += 1;
+                        info.triangles += (mesh.count as u64 / 3) * *n as u64;
+                    }
                 }
             }
-            pass.set_pipeline(&self.water_pl);
-            pass.draw(0..6, 0..1);
             pass.set_pipeline(&self.sky_pl);
             pass.draw(0..3, 0..1);
+            // transparent water last, far to near
+            pass.set_pipeline(&self.water_pl);
+            for c in visible.iter().rev() {
+                let Some(w) = &c.water else { continue };
+                pass.set_vertex_buffer(0, w.vb.slice(..));
+                pass.set_index_buffer(w.ib.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..w.count, 0, 0..1);
+                info.draws += 1;
+                info.triangles += w.count as u64 / 3;
+            }
         }
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
