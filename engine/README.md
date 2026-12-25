@@ -16,6 +16,9 @@ Weather, rain, water simulation, normal maps, moving shadows, audio, animals, bu
 trees and rocks. **Frame rate has not been measured on a phone.**
 
 ## Build
+The models are not stored in git. Generate them first: `python blender/make_models.py assets/models`
+(from the repository root; needs `pip install bpy`).
+
 - Desktop: `cargo run --release`; offscreen frame: `cargo run --release -- --shot frame.png` (`VIEW=forest|shore|hills`)
 - Tests: `cargo test --release`
 - Android: `android/build_apk.sh` (CI: the "Rust engine APK" workflow, artifact `AetherEngine-apk`)

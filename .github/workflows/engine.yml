@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['engine/**', 'assets/**', '.github/workflows/engine.yml']
+    paths: ['engine/**', 'assets/**', 'blender/**', '.github/workflows/engine.yml']
 
 jobs:
   build:
@@ -19,6 +19,13 @@ jobs:
           packages: ''
       - name: Install Android build components
         run: sdkmanager "platform-tools" "build-tools;34.0.0" "platforms;android-34" "ndk;28.1.13356709"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Generate 3D models with Blender (bpy)
+        run: |
+          pip install bpy
+          python blender/make_models.py assets/models
       - name: Rust
         run: rustup target add aarch64-linux-android
       - name: Test
